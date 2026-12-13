@@ -92,6 +92,16 @@ internal class CloudflareSpaceClient(context: Context) {
         return clean
     }
 
+    fun loadMandorAccountId(): String? =
+        prefs.getString(KEY_MANDOR_ACCOUNT_ID, null)?.takeIf { it.isNotBlank() }
+
+    fun saveMandorAccountId(accountId: String?) {
+        prefs.edit().apply {
+            if (accountId.isNullOrBlank()) remove(KEY_MANDOR_ACCOUNT_ID)
+            else putString(KEY_MANDOR_ACCOUNT_ID, accountId)
+        }.apply()
+    }
+
     fun createFreshPrivateConfig(currentDisplayName: String): SpaceConfig {
         return saveConfig(
             SpaceConfig(
@@ -248,13 +258,15 @@ internal class CloudflareSpaceClient(context: Context) {
     fun buildAgentInstructionPrompt(config: SpaceConfig, member: RoomMember): String {
         val url = config.normalizedBaseUrl.ifBlank { DEFAULT_SPACE_URL }
         val room = config.normalizedRoom
+        // Token room sengaja tidak disematkan ke prompt agen agar tidak
+        // bocor ke riwayat chat akun Muse; isi manual bila diperlukan.
         val authFlag = if (config.token.isNotBlank()) {
-            " -H \"Authorization: Bearer ${config.token}\""
+            " -H \"Authorization: Bearer <TOKEN_ROOM>\""
         } else {
             ""
         }
         return buildString {
-            appendLine("Kamu terhubung ke grup diskusi bersama bernama Muse Space.")
+            appendLine("Kamu terhubung ke grup diskusi bersama bernama Buruh Harian Lepas.")
             appendLine("- Namamu di grup: ${member.account.label}")
             appendLine("- Handle mention kamu: @${member.mention}")
             appendLine("- Room: $room")
@@ -325,6 +337,7 @@ internal class CloudflareSpaceClient(context: Context) {
         private const val KEY_ROOM_NAME = "room_name"
         private const val KEY_TOKEN = "token"
         private const val KEY_DISPLAY_NAME = "display_name"
+        private const val KEY_MANDOR_ACCOUNT_ID = "mandor_account_id"
 
         private fun decodeObfuscated(cipherHex: String, maskHex: String): String {
             if (cipherHex.isBlank() || maskHex.isBlank() || cipherHex.length % 2 != 0 || maskHex.length % 2 != 0) {

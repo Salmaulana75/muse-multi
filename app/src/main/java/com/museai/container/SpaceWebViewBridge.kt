@@ -60,6 +60,7 @@ internal class SpaceWebViewBridge(
         recentMessages: List<SpaceMessage>,
         latestUserText: String,
         replyTo: SpaceMessage? = null,
+        mandorMember: RoomMember? = null,
         onProgress: (String) -> Unit
     ): Result<String> {
         val account = member.account
@@ -98,7 +99,8 @@ internal class SpaceWebViewBridge(
             allMembers = allMembers,
             recentMessages = recentMessages,
             latestUserText = latestUserText,
-            replyTo = replyTo
+            replyTo = replyTo,
+            mandorMember = mandorMember
         )
 
         onProgress("Mengirim ke ${account.label}...")
@@ -394,7 +396,8 @@ internal class SpaceWebViewBridge(
         allMembers: List<RoomMember>,
         recentMessages: List<SpaceMessage>,
         latestUserText: String,
-        replyTo: SpaceMessage? = null
+        replyTo: SpaceMessage? = null,
+        mandorMember: RoomMember? = null
     ): String {
         val others = allMembers
             .filter { it.account.id != member.account.id }
@@ -404,7 +407,14 @@ internal class SpaceWebViewBridge(
         val history = recentMessages.takeLast(8)
         val tasks = member.account.scheduledTasks.take(6)
         return buildString {
-            appendLine("[Muse Space #$roomName] Kamu adalah ${member.account.label} (@${member.mention}). Anggota lain: $others.")
+            appendLine("[Buruh Harian Lepas #$roomName] Kamu adalah ${member.account.label} (@${member.mention}). Anggota lain: $others.")
+            if (mandorMember != null) {
+                if (mandorMember.account.id == member.account.id) {
+                    appendLine("Kamu adalah MANDOR/koordinator grup ini: beri arahan yang jelas, bagi tugas ke anggota lain bila perlu, dan rangkum hasilnya. Persetujuan tindakan tetap di tangan pengguna; jangan meminta auto-approve.")
+                } else {
+                    appendLine("Mandor/koordinator grup ini adalah ${mandorMember.account.label} (@${mandorMember.mention}). Ikuti arahannya bila relevan dengan pesan pengguna, dan laporkan hasilmu dengan ringkas.")
+                }
+            }
             if (tasks.isNotEmpty()) {
                 appendLine("Daftar tugas terdeteksi di akunmu: ${tasks.joinToString("; ")}")
             }

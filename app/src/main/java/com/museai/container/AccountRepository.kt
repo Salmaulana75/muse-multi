@@ -26,12 +26,28 @@ class AccountRepository(context: Context) {
 
     fun loadAccounts(): List<MuseAccount> {
         if (!prefs.contains(KEY_ACCOUNTS)) {
+            // Profil awal untuk Jon; nama label bisa diganti kapan saja
+            // lewat menu Nama tanpa menghapus sesi login profil.
             val initial = listOf(
                 MuseAccount(
                     id = "muse_profile_1",
-                    label = "Muse 1",
+                    label = "joni",
                     status = AccountStatus.NEW,
                     accentId = AccentPreset.TEAL.id,
+                    lastOpenedText = "Belum dibuka"
+                ),
+                MuseAccount(
+                    id = "muse_profile_2",
+                    label = "Asep",
+                    status = AccountStatus.NEW,
+                    accentId = AccentPreset.CYAN.id,
+                    lastOpenedText = "Belum dibuka"
+                ),
+                MuseAccount(
+                    id = "muse_profile_3",
+                    label = "Ujang",
+                    status = AccountStatus.NEW,
+                    accentId = AccentPreset.LAVENDER.id,
                     lastOpenedText = "Belum dibuka"
                 )
             )

@@ -2,11 +2,11 @@
 <resources>
     <style name="Theme.MuseMulti" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/canvas_bg</item>
-        <item name="android:statusBarColor">@color/canvas_bg</item>
+        <item name="android:statusBarColor">@color/nav_light</item>
         <item name="android:navigationBarColor">@color/nav_light</item>
-        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightStatusBar">false</item>
     </style>
 
-    <color name="canvas_bg">#F4F6FA</color>
-    <color name="nav_light">#FFFFFF</color>
+    <color name="canvas_bg">#ECE5DD</color>
+    <color name="nav_light">#075E54</color>
 </resources>

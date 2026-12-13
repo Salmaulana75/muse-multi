@@ -44,47 +44,49 @@ import androidx.compose.ui.unit.sp
 import java.io.File
 
 /**
- * Warm Coral-Orange Editorial palette inspired by the user's visual reference:
- * Alabaster canvas (#F6F5F1), pure white rounded cards (#FFFFFF),
- * vibrant tangerine-orange hero & primary accent (#EC6619),
- * and deep obsidian bottom navigation bar (#111113).
+ * Chat-style green palette (gaya aplikasi chat, tanpa aset merek apa pun):
+ * latar krem (#ECE5DD), kartu putih (#FFFFFF),
+ * aksen hijau teal (#128C7E) dan header/nav hijau gelap (#075E54).
  */
 object MuseColors {
     // Clean airy light surfaces (inspired by SBANK / Cards reference)
-    val CanvasBg = Color(0xFFF4F6FA)
+    val CanvasBg = Color(0xFFECE5DD)
     val SurfaceWhite = Color(0xFFFFFFFF)
-    val SurfaceSoft = Color(0xFFEEF1F7)
-    val SurfaceMuted = Color(0xFFE1E6F0)
+    val SurfaceSoft = Color(0xFFF0F2F5)
+    val SurfaceMuted = Color(0xFFD9FDD3)
 
     // Borders
-    val BorderSubtle = Color(0xFFE7EBF3)
-    val BorderStrong = Color(0xFFD2D8E4)
+    val BorderSubtle = Color(0xFFD1D7DB)
+    val BorderStrong = Color(0xFFAEBAC1)
 
     // Text hierarchy (WCAG AA+ on White & Ice Canvas)
-    val TextPrimary = Color(0xFF141519)
-    val TextSecondary = Color(0xFF565C6B)
-    val TextMuted = Color(0xFF6B7282)
+    val TextPrimary = Color(0xFF111B21)
+    val TextSecondary = Color(0xFF3B4A54)
+    val TextMuted = Color(0xFF667781)
 
-    // Primary Cobalt Accent (matching reference Cards / Overview blue)
-    val Accent = Color(0xFF2D7FF9)
-    val AccentSoft = Color(0xFFEAF2FF)
-    val AccentBorder = Color(0xFFC2DAFE)
-    val AccentText = Color(0xFF1657B8)
+    // Primary chat-green accent
+    val Accent = Color(0xFF128C7E)
+    val AccentSoft = Color(0xFFD9FDD3)
+    val AccentBorder = Color(0xFF25D366)
+    val AccentText = Color(0xFF075E54)
     val InkOnAccent = Color(0xFFFFFFFF)
 
-    // Clean light bottom nav bar
-    val NavBarBg = Color(0xFFFFFFFF)
-    val NavIconActive = Color(0xFF141519)
-    val NavIconInactive = Color(0xFF8C93A4)
+    // Dark green header / bottom nav bar
+    val NavBarBg = Color(0xFF075E54)
+    val NavIconActive = Color(0xFFFFFFFF)
+    val NavIconInactive = Color(0xFFBFE3DB)
+    val HeaderBg = Color(0xFF075E54)
+    val HeaderText = Color(0xFFFFFFFF)
+    val HeaderSubText = Color(0xFFD9FDD3)
 
     // Semantic status tokens
     val StatusLive = Color(0xFF189E68)
     val StatusLiveBg = Color(0xFFE6F7F0)
     val StatusLiveText = Color(0xFF0E6E47)
 
-    val StatusInfo = Color(0xFF2D7FF9)
-    val StatusInfoBg = Color(0xFFEAF2FF)
-    val StatusInfoText = Color(0xFF1657B8)
+    val StatusInfo = Color(0xFF128C7E)
+    val StatusInfoBg = Color(0xFFD9FDD3)
+    val StatusInfoText = Color(0xFF075E54)
 
     val StatusDanger = Color(0xFFE03E59)
     val StatusDangerBg = Color(0xFFFDECEF)
@@ -92,10 +94,10 @@ object MuseColors {
 
     // Chart capsule accents
     val BarViolet = Color(0xFF8B6CF6)
-    val BarBlue = Color(0xFF2D7FF9)
+    val BarBlue = Color(0xFF128C7E)
     val BarOlive = Color(0xFF22B07D)
     val BarOchre = Color(0xFFF2994A)
-    val BarOrange = Color(0xFF2D7FF9)
+    val BarOrange = Color(0xFF25D366)
 
     // Dark WebView workspace overlay tokens
     val ObsidianBg = Color(0xFF0B0D0F)

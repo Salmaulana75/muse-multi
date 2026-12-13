@@ -157,7 +157,6 @@ internal fun GroupRoomPage(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .statusBarsPadding()
             .navigationBarsPadding()
             .imePadding()
             .padding(bottom = 78.dp)
@@ -166,6 +165,8 @@ internal fun GroupRoomPage(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .background(MuseColors.HeaderBg)
+                .statusBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
@@ -175,9 +176,9 @@ internal fun GroupRoomPage(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 Text(
-                    text = "Muse Space",
+                    text = "Buruh Harian Lepas",
                     style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
-                    color = MuseColors.TextPrimary
+                    color = MuseColors.HeaderText
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -196,7 +197,7 @@ internal fun GroupRoomPage(
                             else -> "Room #${room.config.normalizedRoom} • Menghubungkan..."
                         },
                         style = MaterialTheme.typography.bodySmall,
-                        color = if (room.isConnected) MuseColors.StatusLiveText else MuseColors.TextSecondary,
+                        color = if (room.isConnected) MuseColors.HeaderSubText else MuseColors.HeaderSubText,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -241,6 +242,8 @@ internal fun GroupRoomPage(
                 }
             }
         }
+
+        MandorSelector(room = room)
 
         // Main content: Setup card OR Live Space messages
         if (!room.config.isConfigured) {
@@ -350,7 +353,7 @@ internal fun GroupRoomPage(
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
                                 Text(
-                                    text = "Ruang privat #${room.config.normalizedRoom} siap",
+                                    text = "Ruang Buruh Harian Lepas #${room.config.normalizedRoom} siap",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MuseColors.TextPrimary
                                 )
@@ -1424,5 +1427,60 @@ private fun SelectedRecipientChip(
                 modifier = Modifier.size(13.dp)
             )
         }
+    }
+}
+
+@Composable
+private fun MandorSelector(room: GroupRoom) {
+    if (room.members.isEmpty()) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MuseColors.CanvasBg)
+            .padding(horizontal = 18.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "Mandor grup" + (room.mandorMember()?.let { ": ${it.account.label}" } ?: " (belum dipilih)"),
+            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+            color = MuseColors.AccentText
+        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            room.members.forEach { member ->
+                Surface(
+                    onClick = { room.toggleMandor(member) },
+                    shape = CircleShape,
+                    color = if (member.isMandor) MuseColors.Accent else MuseColors.SurfaceWhite,
+                    border = BorderStroke(
+                        1.dp,
+                        if (member.isMandor) MuseColors.Accent else MuseColors.BorderSubtle
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier.padding(start = 5.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AccountAvatar(account = member.account, size = 22.dp, showLiveDot = member.hasSavedCookie)
+                        Text(
+                            text = if (member.isMandor) "Mandor ${member.account.label}" else member.account.label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = if (member.isMandor) Color.White else MuseColors.TextPrimary,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+        }
+        Text(
+            text = "Ketuk nama untuk menandai mandor/koordinator; ketuk lagi untuk melepas. Arahan mandor diteruskan ke anggota grup, persetujuan tindakan tetap manual.",
+            style = MaterialTheme.typography.bodySmall,
+            color = MuseColors.TextSecondary
+        )
     }
 }

@@ -39,6 +39,8 @@
 
 ---
 
+> **Fork Salmaulana75:** fork dari [peraja/muse-multi](https://github.com/peraja/muse-multi) (MIT, atribusi upstream dipertahankan di [LICENSE](LICENSE)). Modifikasi fork: tema hijau gaya aplikasi chat, profil awal joni/Asep/Ujang, ruang grup **Buruh Harian Lepas** dengan penanda mandor/koordinator. Persetujuan tindakan agen tetap manual (tidak ada auto-approve).
+
 ## Download
 
 Unduh file installer langsung tanpa perlu build ulang:

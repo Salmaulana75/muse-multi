@@ -389,6 +389,7 @@ private fun AccountsPage(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .background(MuseColors.HeaderBg)
                     .statusBarsPadding()
                     .padding(horizontal = 20.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -416,7 +417,7 @@ private fun AccountsPage(
                             Text(
                                 text = "Muse Multi",
                                 style = MaterialTheme.typography.headlineSmall.copy(fontSize = 21.sp),
-                                color = MuseColors.TextPrimary,
+                                color = MuseColors.HeaderText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -429,7 +430,7 @@ private fun AccountsPage(
                             Text(
                                 text = statusLine,
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (telemetry.museOnline == false) MuseColors.StatusDanger else MuseColors.TextSecondary,
+                                color = if (telemetry.museOnline == false) MuseColors.StatusDanger else MuseColors.HeaderSubText,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
@@ -1679,6 +1680,7 @@ internal fun LightPageHeader(
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .background(MuseColors.HeaderBg)
             .statusBarsPadding()
             .padding(horizontal = 20.dp, vertical = 14.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1687,7 +1689,7 @@ internal fun LightPageHeader(
         Text(
             text = title,
             style = MaterialTheme.typography.headlineSmall.copy(fontSize = 24.sp),
-            color = MuseColors.TextPrimary
+            color = MuseColors.HeaderText
         )
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Surface(

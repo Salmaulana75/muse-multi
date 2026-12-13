@@ -25,7 +25,8 @@ import java.util.concurrent.atomic.AtomicInteger
 internal data class RoomMember(
     val account: MuseAccount,
     val mention: String,
-    val hasSavedCookie: Boolean
+    val hasSavedCookie: Boolean,
+    val isMandor: Boolean = false
 )
 
 internal class GroupRoom(
@@ -41,6 +42,8 @@ internal class GroupRoom(
         private set
     var draft by mutableStateOf("")
     var selectedIds by mutableStateOf<Set<String>>(emptySet())
+    var mandorAccountId by mutableStateOf(spaceClient.loadMandorAccountId())
+        private set
     var replyingTo by mutableStateOf<SpaceMessage?>(null)
         private set
 
@@ -71,11 +74,24 @@ internal class GroupRoom(
     fun isDispatchingAccount(accountId: String): Boolean = accountId in activeDispatchAccountIds
 
     fun syncAccounts(accounts: List<MuseAccount>, cookieAccountIds: Set<String>) {
-        val roster = buildRoomMembers(accounts, cookieAccountIds)
+        val roster = buildRoomMembers(accounts, cookieAccountIds, mandorAccountId)
         members = roster
         val validIds = roster.map { it.account.id }.toSet()
         selectedIds = selectedIds.intersect(validIds)
+        if (mandorAccountId != null && mandorAccountId !in validIds) {
+            mandorAccountId = null
+            spaceClient.saveMandorAccountId(null)
+        }
     }
+
+    /** Tandai satu akun sebagai mandor/koordinator grup; ketuk lagi untuk melepas. */
+    fun toggleMandor(member: RoomMember) {
+        mandorAccountId = if (mandorAccountId == member.account.id) null else member.account.id
+        spaceClient.saveMandorAccountId(mandorAccountId)
+        members = members.map { it.copy(isMandor = it.account.id == mandorAccountId) }
+    }
+
+    fun mandorMember(): RoomMember? = members.firstOrNull { it.isMandor }
 
     fun updateConfig(newConfig: SpaceConfig, onResult: (Boolean, String) -> Unit = { _, _ -> }) {
         cancelDispatch()
@@ -350,7 +366,11 @@ internal class GroupRoom(
 
         val replyTarget = replyingTo
         val mentionHandles = explicitRecipients.map { it.mention }
+        val mandor = mandorMember()
         val bodyText = buildString {
+            if (mandor != null) {
+                appendLine("Mandor grup: @${mandor.mention} (${mandor.account.label}) memberi arahan berikut untuk anggota grup.")
+            }
             val missingPrefix = explicitRecipients
                 .filter { member -> !rawInput.contains("@${member.mention}", ignoreCase = true) }
                 .joinToString(" ") { "@${it.mention}" }
@@ -478,6 +498,7 @@ internal class GroupRoom(
                                         allMembers = roster,
                                         recentMessages = snapshotMessages,
                                         latestUserText = latestUserText,
+                                        mandorMember = roster.firstOrNull { it.isMandor },
                                         replyTo = replyTo,
                                         onProgress = { status ->
                                             statusByAccount[member.account.id] = status
@@ -546,7 +567,8 @@ private val ACTIVE_MENTION_QUERY = Regex("(^|\\s)@([a-zA-Z0-9_-]*)$")
 
 private fun buildRoomMembers(
     accounts: List<MuseAccount>,
-    cookieAccountIds: Set<String>
+    cookieAccountIds: Set<String>,
+    mandorAccountId: String? = null
 ): List<RoomMember> {
     val used = mutableSetOf<String>()
     return accounts.map { account ->
@@ -560,7 +582,8 @@ private fun buildRoomMembers(
         RoomMember(
             account = account,
             mention = mention,
-            hasSavedCookie = account.id in cookieAccountIds
+            hasSavedCookie = account.id in cookieAccountIds,
+            isMandor = account.id == mandorAccountId
         )
     }
 }

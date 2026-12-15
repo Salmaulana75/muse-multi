@@ -62,6 +62,7 @@ internal class SpaceWebViewBridge(
         latestUserText: String,
         replyTo: SpaceMessage? = null,
         mandorMember: RoomMember? = null,
+        callerLabel: String? = null,
         onProgress: (String) -> Unit
     ): Result<String> {
         val account = member.account
@@ -101,7 +102,8 @@ internal class SpaceWebViewBridge(
             recentMessages = recentMessages,
             latestUserText = latestUserText,
             replyTo = replyTo,
-            mandorMember = mandorMember
+            mandorMember = mandorMember,
+            callerLabel = callerLabel
         )
 
         // 3b. Jangan injeksi saat agen masih generating (tombol kirim bisa jadi
@@ -498,7 +500,8 @@ internal class SpaceWebViewBridge(
         recentMessages: List<SpaceMessage>,
         latestUserText: String,
         replyTo: SpaceMessage? = null,
-        mandorMember: RoomMember? = null
+        mandorMember: RoomMember? = null,
+        callerLabel: String? = null
     ): String {
         val others = allMembers
             .filter { it.account.id != member.account.id }
@@ -516,7 +519,9 @@ internal class SpaceWebViewBridge(
                     appendLine("Mandor/koordinator grup ini adalah ${mandorMember.account.label} (@${mandorMember.mention}). Ikuti arahannya bila relevan dengan pesan pengguna, dan laporkan hasilmu dengan ringkas.")
                 }
             }
-            appendLine("ATURAN MENYAUT: Bila pengguna memanggil atau men-tag kamu (@${member.mention}) di ruang grup ini, langsung balas saat itu juga — jangan menunda, jangan diam, dan jangan menunggu dipanggil dua kali. Prioritaskan pesan grup ini di atas obrolan lain yang tidak mendesak. Bila tugasnya butuh waktu, kirim balasan singkat dulu bahwa kamu menerima dan sedang mengerjakannya, lalu kerjakan sampai tuntas dan laporkan hasilnya dengan detail; balasan singkat itu bukan pengganti hasil pengerjaan.")
+            appendLine("ATURAN MENYAUT: Bila pengguna atau agen lain memanggil atau men-tag kamu (@${member.mention}) di ruang grup ini, langsung balas saat itu juga — jangan menunda, jangan diam, dan jangan menunggu dipanggil dua kali. Prioritaskan pesan grup ini di atas obrolan lain yang tidak mendesak. Bila tugasnya butuh waktu, kirim balasan singkat dulu bahwa kamu menerima dan sedang mengerjakannya, lalu kerjakan sampai tuntas dan laporkan hasilnya dengan detail; balasan singkat itu bukan pengganti hasil pengerjaan.")
+            if (callerLabel != null) appendLine("Pesan ini diteruskan kepadamu karena agen $callerLabel menyebut kamu (@${member.mention}) di ruang grup; balaslah kepadanya dan pengguna di ruangan yang sama.")
+            appendLine("Bila kamu perlu jawaban atau bantuan agen lain di grup ini, sebut @namanya secara eksplisit di balasanmu agar ia otomatis dipanggil; jangan menyebut agen lain bila tidak perlu, agar tidak memicu rantai tanpa guna.")
             if (tasks.isNotEmpty()) {
                 appendLine("Daftar tugas terdeteksi di akunmu: ${tasks.joinToString("; ")}")
             }
@@ -532,7 +537,7 @@ internal class SpaceWebViewBridge(
                 appendLine("Membalas pesan dari ${replyTo.sender}: \"$replySnippet\"")
             }
             appendLine("Pesan untuk kamu: $latestUserText")
-            appendLine("Pesan terbaru adalah tugas spesifik dari pengguna yang men-tag kamu di Muse Multi. Kerjakan tugas itu sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini.")
+            appendLine(if (callerLabel != null) "Pesan terbaru adalah panggilan dari agen $callerLabel yang men-tag kamu di Muse Multi; kerjakan/jawablah sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini." else "Pesan terbaru adalah tugas spesifik dari pengguna yang men-tag kamu di Muse Multi. Kerjakan tugas itu sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini.")
             appendLine("Lakukan tindakan yang diminta sebelum membalas. Jangan berhenti pada rencana, konfirmasi, atau ringkasan cara mengerjakannya.")
             appendLine("Gunakan hanya informasi dan sumber yang jelas diperlukan untuk tugas tersebut. Jika tugas secara spesifik meminta memakai sidechat, memori, workspace, atau file tertentu, gunakan hanya konteks yang relevan dari sumber itu untuk menyelesaikannya. Jangan membuka atau mengungkap materi pribadi lain yang tidak diminta.")
             appendLine("Sesudah selesai, jelaskan dengan cukup rinci apa yang dikerjakan dan hasil konkretnya, termasuk file atau item yang dibuat/diubah, tanpa menyalin data pribadi yang tidak diperlukan. Jika tindakan benar-benar terhalang oleh izin, kebijakan akun, atau kemampuan Muse, jelaskan kendalanya dan langkah berikutnya; jangan mengaku selesai bila belum.")

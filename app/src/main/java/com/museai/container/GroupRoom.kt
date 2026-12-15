@@ -70,6 +70,8 @@ internal class GroupRoom(
     private val activeTurnCounts = ConcurrentHashMap<String, AtomicInteger>()
     private val statusByAccount = ConcurrentHashMap<String, String>()
     private var lastMessageId: Long = 0L
+    // Anti-loop rantai antar-agen: id pesan agen yang sudah diproses mention-nya.
+    private val dispatchedAgentMessageIds = ConcurrentHashMap.newKeySet<Long>()
 
     fun isDispatchingAccount(accountId: String): Boolean = accountId in activeDispatchAccountIds
 
@@ -412,6 +414,7 @@ internal class GroupRoom(
                 lastMessageId = maxOf(lastMessageId, created.id)
                 isConnected = true
 
+                // Pesan pengguna baru mereset rantai antar-agen.
                 if (webBridge != null && dispatchTargets.isNotEmpty()) {
                     launchParallelAgentRelay(
                         activeConfig = activeConfig,
@@ -429,6 +432,72 @@ internal class GroupRoom(
             }
         }
         return null
+    }
+
+    /**
+     * Dispatch antar-agen: bila balasan agen menyebut @agen lain, agen yang
+     * disebut dipanggil otomatis. Pengaman anti-loop: maks
+     * [MAX_AGENT_CHAIN_DEPTH] giliran antar-agen beruntun (rantai mulai dari
+     * pesan pengguna, jadi pesan pengguna baru otomatis meresetnya), tidak
+     * pernah dispatch ke diri sendiri, dan tiap id pesan agen hanya diproses
+     * sekali. Antrean mutex per akun dan retry bridge tetap berlaku karena
+     * memakai launchParallelAgentRelay yang sama.
+     */
+    private fun maybeDispatchAgentMentions(
+        activeConfig: SpaceConfig,
+        roster: List<RoomMember>,
+        agentMessage: SpaceMessage,
+        chainDepth: Int
+    ) {
+        if (agentMessage.role != "agent") return
+        if (!dispatchedAgentMessageIds.add(agentMessage.id)) return
+        if (dispatchedAgentMessageIds.size > 400) {
+            dispatchedAgentMessageIds.removeAll { it < agentMessage.id - 200 }
+        }
+        val typed = ROOM_MENTION.findAll(agentMessage.text)
+            .map { it.groupValues[1].lowercase(Locale.ROOT) }
+            .toSet()
+        val stored = agentMessage.mentions.map { it.lowercase(Locale.ROOT) }.toSet()
+        val mentioned = typed + stored
+        if (mentioned.isEmpty()) return
+        val senderMember = roster.firstOrNull {
+            it.account.label.equals(agentMessage.sender, ignoreCase = true) ||
+                it.mention.equals(agentMessage.sender, ignoreCase = true)
+        }
+        val targets = roster.filter { member ->
+            member.mention.lowercase(Locale.ROOT) in mentioned &&
+                member.account.id != senderMember?.account?.id
+        }.take(6)
+        if (targets.isEmpty()) return
+        if (chainDepth >= MAX_AGENT_CHAIN_DEPTH) {
+            dispatchStatus =
+                "Rantai antar-agen dihentikan (maks $MAX_AGENT_CHAIN_DEPTH giliran), menunggu pesan pengguna."
+            scope.launch {
+                spaceClient.postMessage(
+                    config = activeConfig,
+                    sender = "Grup",
+                    text = "Rantai antar-agen dihentikan setelah $MAX_AGENT_CHAIN_DEPTH giliran agar tidak berputar terus. Kirim pesan baru untuk melanjutkan.",
+                    mentions = emptyList(),
+                    role = "system"
+                ).onSuccess { saved ->
+                    if (messages.none { it.id == saved.id }) {
+                        messages = (messages + saved).takeLast(200)
+                    }
+                    lastMessageId = maxOf(lastMessageId, saved.id)
+                }
+            }
+            return
+        }
+        launchParallelAgentRelay(
+            activeConfig = activeConfig,
+            targets = targets,
+            roster = roster,
+            latestUserText = agentMessage.text,
+            replyTo = agentMessage,
+            afterMessageId = agentMessage.id,
+            chainDepth = chainDepth + 1,
+            callerLabel = agentMessage.sender
+        )
     }
 
     private fun publishAggregateStatus() {
@@ -457,7 +526,9 @@ internal class GroupRoom(
         roster: List<RoomMember>,
         latestUserText: String,
         replyTo: SpaceMessage?,
-        afterMessageId: Long
+        afterMessageId: Long,
+        chainDepth: Int = 0,
+        callerLabel: String? = null
     ) {
         val bridge = webBridge ?: return
         val job = scope.launch {
@@ -506,6 +577,7 @@ internal class GroupRoom(
                                         recentMessages = messages.toList().ifEmpty { snapshotMessages },
                                         latestUserText = latestUserText,
                                         mandorMember = roster.firstOrNull { it.isMandor },
+                                        callerLabel = callerLabel,
                                         replyTo = replyTo,
                                         onProgress = { status ->
                                             statusByAccount[member.account.id] = status
@@ -521,6 +593,15 @@ internal class GroupRoom(
                                                     it.role == "agent" &&
                                                     it.sender.equals(member.account.label, ignoreCase = true)
                                             }
+                                            var postedReply: SpaceMessage? = if (alreadyPosted) {
+                                                messages.lastOrNull {
+                                                    it.id > baselineIdForTurn &&
+                                                        it.role == "agent" &&
+                                                        it.sender.equals(member.account.label, ignoreCase = true)
+                                                }
+                                            } else {
+                                                null
+                                            }
                                             if (!alreadyPosted) {
                                                 spaceClient.postMessage(
                                                     config = activeConfig,
@@ -529,6 +610,7 @@ internal class GroupRoom(
                                                     mentions = emptyList(),
                                                     role = "agent"
                                                 ).onSuccess { savedReply ->
+                                                    postedReply = savedReply
                                                     if (messages.none { it.id == savedReply.id }) {
                                                         messages = (messages + savedReply).takeLast(200)
                                                     }
@@ -536,6 +618,17 @@ internal class GroupRoom(
                                                 }.onFailure { err ->
                                                     failures.add("${member.account.label}: ${err.localizedMessage ?: "gagal simpan ke Space"}")
                                                 }
+                                            }
+                                            // Agen menyebut agen lain? Teruskan sebagai
+                                            // giliran antar-agen berikutnya (anti-loop di
+                                            // maybeDispatchAgentMentions).
+                                            postedReply?.let { replyMsg ->
+                                                maybeDispatchAgentMentions(
+                                                    activeConfig = activeConfig,
+                                                    roster = roster,
+                                                    agentMessage = replyMsg,
+                                                    chainDepth = chainDepth
+                                                )
                                             }
                                         }.onFailure { err ->
                                             if (err is CancellationException) throw err
@@ -569,6 +662,7 @@ internal class GroupRoom(
     }
 }
 
+private const val MAX_AGENT_CHAIN_DEPTH = 4
 private val ROOM_MENTION = Regex("(?<![\\p{L}\\p{N}_@])@([a-zA-Z0-9_-]+)")
 private val ACTIVE_MENTION_QUERY = Regex("(^|\\s)@([a-zA-Z0-9_-]*)$")
 

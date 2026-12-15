@@ -1009,6 +1009,7 @@ private fun SwipeableReplyMessageItem(
             SpaceMessageBubble(
                 message = message,
                 members = members,
+                fontSettings = fontSettings,
                 onReplyClick = { onSwipeReply(message) },
                 onDeleteClick = { onDeleteMessage(message) },
                 onResendClick = if (message.role != "agent") ({ onResendMessage(message) }) else null
@@ -1021,6 +1022,7 @@ private fun SwipeableReplyMessageItem(
 private fun SpaceMessageBubble(
     message: SpaceMessage,
     members: List<RoomMember>,
+    fontSettings: ChatFontSettings,
     onReplyClick: () -> Unit,
     onDeleteClick: () -> Unit,
     onResendClick: (() -> Unit)? = null
@@ -1143,8 +1145,8 @@ private fun SpaceMessageBubble(
                         Text(
                             text = message.sender,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = (fontSettings.sizeSp - 3).coerceAtLeast(11).sp,
-                                lineHeight = ((fontSettings.sizeSp - 3).coerceAtLeast(11) + 3).sp,
+                                fontSize = ((fontSettings.sizeSp - 3).coerceAtLeast(11)).toFloat().sp,
+                                lineHeight = (((fontSettings.sizeSp - 3).coerceAtLeast(11) + 3)).toFloat().sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFamily = fontSettings.fontFamily
                             ),
@@ -1159,8 +1161,8 @@ private fun SpaceMessageBubble(
                         Text(
                             text = message.text,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = fontSettings.sizeSp.sp,
-                                lineHeight = (fontSettings.sizeSp + 6).sp,
+                                fontSize = fontSettings.sizeSp.toFloat().sp,
+                                lineHeight = (fontSettings.sizeSp + 6).toFloat().sp,
                                 fontFamily = fontSettings.fontFamily
                             ),
                             color = MuseColors.TextPrimary,

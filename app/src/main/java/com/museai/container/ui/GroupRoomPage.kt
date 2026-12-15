@@ -11,6 +11,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -47,6 +48,7 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
@@ -96,7 +98,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import com.museai.container.AGENT_VOICE_OPTIONS
 import com.museai.container.GroupRoom
+import com.museai.container.agentVoiceFor
+import com.museai.container.saveAgentVoice
 import com.museai.container.RoomMember
 import com.museai.container.SpaceConfig
 import com.museai.container.SpaceMessage
@@ -116,6 +121,8 @@ internal fun GroupRoomPage(
     var localError by remember { mutableStateOf<String?>(null) }
     var showSpaceConfig by remember { mutableStateOf(false) }
     var showFontSettings by remember { mutableStateOf(false) }
+    var showVoiceSettings by remember { mutableStateOf(false) }
+    var agentVoices by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var chatFontSettings by remember { mutableStateOf(loadChatFontSettings(context)) }
     var draftFieldValue by remember { mutableStateOf(TextFieldValue(room.draft)) }
     val listState = rememberLazyListState()
@@ -230,6 +237,22 @@ internal fun GroupRoomPage(
                                 fontFamily = chatFontSettings.fontFamily
                             ),
                             color = MuseColors.TextPrimary
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = { showVoiceSettings = true },
+                    shape = CircleShape,
+                    color = MuseColors.SurfaceWhite,
+                    border = BorderStroke(1.dp, MuseColors.BorderSubtle)
+                ) {
+                    Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = "Pengaturan suara agen grup",
+                            tint = MuseColors.TextPrimary,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
@@ -810,6 +833,21 @@ internal fun GroupRoomPage(
             onSelect = { settings ->
                 chatFontSettings = settings
                 saveChatFontSettings(context, settings)
+            }
+        )
+    }
+
+    if (showVoiceSettings) {
+        VoiceSettingsSheet(
+            members = room.members,
+            voiceFor = { member ->
+                agentVoices[member.account.id]
+                    ?: agentVoiceFor(context, member.account.id, member.account.label)
+            },
+            onDismiss = { showVoiceSettings = false },
+            onSelect = { member, voiceName ->
+                agentVoices = agentVoices + (member.account.id to voiceName)
+                saveAgentVoice(context, member.account.id, voiceName)
             }
         )
     }
@@ -1758,6 +1796,123 @@ private fun FontSettingsSheet(
                         ),
                         color = MuseColors.TextPrimary
                     )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+        }
+    }
+}
+
+// --- Pengaturan suara voice over per agen khusus chat grup ---
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun VoiceSettingsSheet(
+    members: List<RoomMember>,
+    voiceFor: (RoomMember) -> String,
+    onDismiss: () -> Unit,
+    onSelect: (RoomMember, String) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MuseColors.SurfaceWhite
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Pengaturan Suara Agen Grup",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = MuseColors.TextPrimary
+            )
+            Text(
+                text = "Pilih suara voice over tiap agen khusus buat chat di grup ini. Pilihan langsung tersimpan dan dipakai agen itu setiap balas di grup.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MuseColors.TextSecondary
+            )
+
+            if (members.isEmpty()) {
+                Text(
+                    text = "Belum ada profil agen. Tambahkan profil dulu di tab Akun.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MuseColors.TextSecondary
+                )
+            }
+
+            members.forEach { member ->
+                val selectedVoice = voiceFor(member)
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Mic,
+                            contentDescription = null,
+                            tint = MuseColors.Accent,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = "${member.account.label} (@${member.mention})",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = MuseColors.TextPrimary
+                        )
+                        Text(
+                            text = "• $selectedVoice",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MuseColors.TextSecondary
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AGENT_VOICE_OPTIONS.forEach { option ->
+                            val selected = selectedVoice == option.name
+                            Surface(
+                                onClick = { onSelect(member, option.name) },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (selected) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) MuseColors.Accent else MuseColors.BorderSubtle
+                                )
+                            ) {
+                                Column(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(1.dp)
+                                ) {
+                                    Text(
+                                        text = option.name,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = FontWeight.Bold
+                                        ),
+                                        color = MuseColors.TextPrimary
+                                    )
+                                    Text(
+                                        text = option.character,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MuseColors.TextSecondary
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
 

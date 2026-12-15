@@ -138,7 +138,7 @@ class MainActivity : ComponentActivity() {
             isFocusableInTouchMode = false
             descendantFocusability = android.view.ViewGroup.FOCUS_BLOCK_DESCENDANTS
         }
-        spaceWebViewBridge = SpaceWebViewBridge(::prepareAccountWebViewForSpace)
+        spaceWebViewBridge = SpaceWebViewBridge(applicationContext, ::prepareAccountWebViewForSpace)
         groupRoom = GroupRoom(
             scope = lifecycleScope,
             spaceClient = CloudflareSpaceClient(this),

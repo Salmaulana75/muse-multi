@@ -13,6 +13,7 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -27,6 +28,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -340,9 +342,10 @@ internal fun GroupRoomPage(
                 state = listState,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 6.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .fillMaxWidth()
+                    .background(MuseColors.CanvasBg),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (room.isLoadingMessages && room.messages.isEmpty()) {
                     item(key = "loading_space") {
@@ -954,180 +957,136 @@ private fun SpaceMessageBubble(
             ""
         }
     }
+    // Warna nama per agen, gaya grup chat: tiap pengirim punya warna sendiri.
+    val senderNameColor = remember(message.sender) {
+        val palette = listOf(
+            Color(0xFF128C7E), Color(0xFF7C4DBE), Color(0xFFD35400),
+            Color(0xFF2471A3), Color(0xFFB03A5B), Color(0xFF1E8449)
+        )
+        palette[kotlin.math.abs(message.sender.lowercase().hashCode()) % palette.size]
+    }
 
-    if (isUser) {
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MuseColors.Accent,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = message.sender,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White.copy(alpha = 0.85f),
-                        modifier = Modifier.weight(1f)
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
-                    ) {
-                        if (timeText.isNotEmpty()) {
-                            Text(
-                                text = timeText,
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
-                                color = Color.White.copy(alpha = 0.78f)
-                            )
-                        }
-                        Box {
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .clickable { menuExpanded = true },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "Aksi pesan",
-                                    tint = Color.White.copy(alpha = 0.88f),
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            MessageActionDropdown(
-                                expanded = menuExpanded,
-                                onDismiss = { menuExpanded = false },
-                                onReply = {
-                                    menuExpanded = false
-                                    onReplyClick()
-                                },
-                                onResend = onResendClick?.let { resend ->
-                                    {
-                                        menuExpanded = false
-                                        resend()
-                                    }
-                                },
-                                onDelete = {
-                                    menuExpanded = false
-                                    onDeleteClick()
-                                }
-                            )
-                        }
-                    }
-                }
-                SelectionContainer {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = Color.White
-                    )
-                }
-            }
-        }
-    } else {
-        EditorialCard(
-            shape = RoundedCornerShape(18.dp),
-            containerColor = MuseColors.SurfaceWhite,
-            borderColor = MuseColors.BorderSubtle,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(
+    @Composable
+    fun MenuButton(tint: Color) {
+        Box {
+            Box(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                    .size(22.dp)
+                    .clip(CircleShape)
+                    .clickable { menuExpanded = true },
+                contentAlignment = Alignment.Center
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    if (matchedAccount != null) {
-                        AccountAvatar(account = matchedAccount, size = 28.dp)
-                    } else {
-                        Box(
-                            modifier = Modifier
-                                .size(28.dp)
-                                .clip(CircleShape)
-                                .background(MuseColors.AccentSoft),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = message.sender.take(1).uppercase(),
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MuseColors.AccentText
-                            )
-                        }
+                Icon(
+                    imageVector = Icons.Rounded.MoreVert,
+                    contentDescription = "Aksi pesan",
+                    tint = tint,
+                    modifier = Modifier.size(15.dp)
+                )
+            }
+            MessageActionDropdown(
+                expanded = menuExpanded,
+                onDismiss = { menuExpanded = false },
+                onReply = {
+                    menuExpanded = false
+                    onReplyClick()
+                },
+                onResend = onResendClick?.let { resend ->
+                    {
+                        menuExpanded = false
+                        resend()
                     }
-                    Text(
-                        text = message.sender,
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                        color = MuseColors.TextPrimary,
-                        modifier = Modifier.weight(1f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                },
+                onDelete = {
+                    menuExpanded = false
+                    onDeleteClick()
+                }
+            )
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+        val bubbleMaxWidth = maxWidth * 0.8f
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = if (isUser) Arrangement.End else Arrangement.Start,
+            verticalAlignment = Alignment.Bottom
+        ) {
+            if (!isUser) {
+                if (matchedAccount != null) {
+                    AccountAvatar(account = matchedAccount, size = 28.dp)
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .size(28.dp)
+                            .clip(CircleShape)
+                            .background(MuseColors.AccentSoft),
+                        contentAlignment = Alignment.Center
                     ) {
-                        if (timeText.isNotEmpty()) {
-                            Text(
-                                text = timeText,
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
-                                color = MuseColors.TextMuted
-                            )
-                        }
-                        Box {
-                            Box(
-                                modifier = Modifier
-                                    .size(26.dp)
-                                    .clip(CircleShape)
-                                    .clickable { menuExpanded = true },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreVert,
-                                    contentDescription = "Aksi pesan",
-                                    tint = MuseColors.TextSecondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                            MessageActionDropdown(
-                                expanded = menuExpanded,
-                                onDismiss = { menuExpanded = false },
-                                onReply = {
-                                    menuExpanded = false
-                                    onReplyClick()
-                                },
-                                onResend = onResendClick?.let { resend ->
-                                    {
-                                        menuExpanded = false
-                                        resend()
-                                    }
-                                },
-                                onDelete = {
-                                    menuExpanded = false
-                                    onDeleteClick()
-                                }
-                            )
-                        }
+                        Text(
+                            text = message.sender.take(1).uppercase(),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MuseColors.AccentText
+                        )
                     }
                 }
-                SelectionContainer {
-                    Text(
-                        text = message.text,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MuseColors.TextPrimary
+                Spacer(modifier = Modifier.width(6.dp))
+            }
+            Surface(
+                shape = if (isUser) {
+                    RoundedCornerShape(
+                        topStart = 18.dp, topEnd = 4.dp,
+                        bottomEnd = 18.dp, bottomStart = 18.dp
                     )
+                } else {
+                    RoundedCornerShape(
+                        topStart = 4.dp, topEnd = 18.dp,
+                        bottomEnd = 18.dp, bottomStart = 18.dp
+                    )
+                },
+                color = if (isUser) MuseColors.AccentSoft else MuseColors.SurfaceWhite,
+                shadowElevation = 1.dp,
+                modifier = Modifier.widthIn(max = bubbleMaxWidth)
+            ) {
+                Column(
+                    modifier = Modifier.padding(
+                        start = 10.dp, end = 6.dp, top = 6.dp, bottom = 6.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = message.sender,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (isUser) MuseColors.AccentText else senderNameColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        MenuButton(tint = MuseColors.TextMuted)
+                    }
+                    SelectionContainer {
+                        Text(
+                            text = message.text,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MuseColors.TextPrimary,
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                    }
+                    if (timeText.isNotEmpty()) {
+                        Text(
+                            text = timeText,
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
+                            color = MuseColors.TextMuted,
+                            modifier = Modifier
+                                .align(Alignment.End)
+                                .padding(end = 4.dp)
+                        )
+                    }
                 }
             }
         }

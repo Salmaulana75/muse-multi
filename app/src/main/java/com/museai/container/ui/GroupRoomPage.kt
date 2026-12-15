@@ -3,6 +3,9 @@ package com.museai.container.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.media.AudioAttributes
+import android.media.MediaMetadataRetriever
+import android.media.MediaPlayer
 import android.widget.Toast
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
@@ -50,6 +53,8 @@ import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
+import androidx.compose.material.icons.rounded.Pause
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Tune
@@ -73,6 +78,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -96,8 +103,11 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import com.museai.container.AGENT_VOICE_OPTIONS
 import com.museai.container.GroupRoom
 import com.museai.container.agentVoiceFor
@@ -1029,6 +1039,10 @@ private fun SpaceMessageBubble(
 ) {
     var menuExpanded by remember(message.id) { mutableStateOf(false) }
     val isUser = message.role != "agent"
+    // Voice note agen: link audio disembunyikan, diganti pemutar di bubble.
+    val voiceContent = remember(message.id, message.text, isUser) {
+        if (isUser) VoiceNoteContent(message.text, null) else parseVoiceNote(message.text)
+    }
     val matchedAccount = remember(members, message.sender) {
         members.firstOrNull {
             it.account.label.equals(message.sender, ignoreCase = true) ||
@@ -1157,16 +1171,25 @@ private fun SpaceMessageBubble(
                         )
                         MenuButton(tint = MuseColors.TextMuted)
                     }
-                    SelectionContainer {
-                        Text(
-                            text = message.text,
-                            style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = fontSettings.sizeSp.toFloat().sp,
-                                lineHeight = (fontSettings.sizeSp + 6).toFloat().sp,
-                                fontFamily = fontSettings.fontFamily
-                            ),
-                            color = MuseColors.TextPrimary,
-                            modifier = Modifier.padding(end = 4.dp)
+                    if (voiceContent.displayText.isNotBlank()) {
+                        SelectionContainer {
+                            Text(
+                                text = voiceContent.displayText,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = fontSettings.sizeSp.toFloat().sp,
+                                    lineHeight = (fontSettings.sizeSp + 6).toFloat().sp,
+                                    fontFamily = fontSettings.fontFamily
+                                ),
+                                color = MuseColors.TextPrimary,
+                                modifier = Modifier.padding(end = 4.dp)
+                            )
+                        }
+                    }
+                    if (voiceContent.audioUrl != null) {
+                        VoiceNotePlayerView(
+                            playerKey = "voice-${message.id}",
+                            audioUrl = voiceContent.audioUrl,
+                            sender = message.sender
                         )
                     }
                     if (timeText.isNotEmpty()) {
@@ -1179,6 +1202,354 @@ private fun SpaceMessageBubble(
                                 .padding(end = 4.dp)
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+// --- Voice note di bubble pesan grup ---
+// Link audio dari agen tidak ditampilkan mentah; bubble menampilkan pemutar
+// gaya aplikasi pesan: tombol play/pause, waveform, durasi, avatar pengirim.
+
+private data class VoiceNoteContent(
+    val displayText: String,
+    val audioUrl: String?
+)
+
+private val voiceAudioUrlRegex = Regex(
+    """https?://[^\s<>"')\]]+?\.(?:wav|mp3|m4a|ogg)(?:\?[^\s<>"')\]]*)?""",
+    RegexOption.IGNORE_CASE
+)
+private val voiceExpiryLineRegex = Regex(
+    """(?im)^[^\n]*link voice[^\n]*berlaku sampai[^\n]*$"""
+)
+
+private fun parseVoiceNote(text: String): VoiceNoteContent {
+    val match = voiceAudioUrlRegex.find(text) ?: return VoiceNoteContent(text, null)
+    val audioUrl = match.value.trimEnd('.', ',', ';', ':', '!', '?')
+    val cleaned = text
+        .replace(voiceAudioUrlRegex, "")
+        .replace(voiceExpiryLineRegex, "")
+        .replace("```", "")
+        .replace(Regex("""\n{3,}"""), "\n\n")
+        .trim()
+    return VoiceNoteContent(cleaned, audioUrl)
+}
+
+/**
+ * Pemutar tunggal untuk semua voice note: hanya satu yang bunyi pada satu
+ * waktu, memutar voice lain menghentikan yang sedang jalan.
+ */
+private object VoiceNotePlayer {
+    var activeKey by mutableStateOf<String?>(null)
+        private set
+    var isPlaying by mutableStateOf(false)
+        private set
+    var isLoading by mutableStateOf(false)
+        private set
+    var positionMs by mutableIntStateOf(0)
+        private set
+    var durationMs by mutableIntStateOf(0)
+        private set
+    var errorKey by mutableStateOf<String?>(null)
+        private set
+
+    private var player: MediaPlayer? = null
+
+    fun toggle(key: String, url: String) {
+        val current = player
+        if (activeKey == key && current != null) {
+            try {
+                if (isPlaying) {
+                    current.pause()
+                    isPlaying = false
+                    refreshPosition()
+                } else if (!isLoading) {
+                    current.start()
+                    isPlaying = true
+                }
+            } catch (_: Exception) {
+                fail(key)
+            }
+            return
+        }
+        startNew(key, url)
+    }
+
+    private fun startNew(key: String, url: String) {
+        releasePlayer()
+        errorKey = null
+        activeKey = key
+        isPlaying = false
+        isLoading = true
+        positionMs = 0
+        durationMs = 0
+        try {
+            player = MediaPlayer().apply {
+                setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                setDataSource(url)
+                setOnPreparedListener { prepared ->
+                    if (activeKey != key) return@setOnPreparedListener
+                    durationMs = prepared.duration.coerceAtLeast(0)
+                    isLoading = false
+                    try {
+                        prepared.start()
+                        isPlaying = true
+                    } catch (_: Exception) {
+                        fail(key)
+                    }
+                }
+                setOnCompletionListener {
+                    if (activeKey != key) return@setOnCompletionListener
+                    isPlaying = false
+                    positionMs = 0
+                    try {
+                        it.seekTo(0)
+                    } catch (_: Exception) {
+                        // Biarkan; ketuk play berikutnya memulai dari awal.
+                    }
+                }
+                setOnErrorListener { _, _, _ ->
+                    if (activeKey == key) fail(key)
+                    true
+                }
+                prepareAsync()
+            }
+        } catch (_: Exception) {
+            fail(key)
+        }
+    }
+
+    private fun fail(key: String) {
+        releasePlayer()
+        if (activeKey == key) activeKey = null
+        isPlaying = false
+        isLoading = false
+        positionMs = 0
+        durationMs = 0
+        errorKey = key
+    }
+
+    fun refreshPosition() {
+        val current = player ?: return
+        if (activeKey == null) return
+        try {
+            positionMs = current.currentPosition.coerceAtLeast(0)
+            if (durationMs <= 0) durationMs = current.duration.coerceAtLeast(0)
+        } catch (_: Exception) {
+            // Player sedang dilepas; abaikan.
+        }
+    }
+
+    /** Lepaskan player bila voice ini yang sedang aktif (komponen hilang). */
+    fun stopIfActive(key: String) {
+        if (activeKey != key) return
+        releasePlayer()
+        activeKey = null
+        isPlaying = false
+        isLoading = false
+        positionMs = 0
+        durationMs = 0
+    }
+
+    private fun releasePlayer() {
+        try {
+            player?.release()
+        } catch (_: Exception) {
+            // Sudah dilepas.
+        }
+        player = null
+    }
+}
+
+/** Cache durasi voice agar tampil sebelum diputar dan tidak diambil berulang. */
+private object VoiceNoteDurations {
+    val cache = mutableStateMapOf<String, Int>()
+
+    suspend fun load(url: String) {
+        if (cache.containsKey(url)) return
+        val duration = withContext(Dispatchers.IO) {
+            val retriever = MediaMetadataRetriever()
+            try {
+                retriever.setDataSource(url, HashMap<String, String>())
+                retriever.extractMetadata(
+                    MediaMetadataRetriever.METADATA_KEY_DURATION
+                )?.toIntOrNull() ?: 0
+            } catch (_: Exception) {
+                0
+            } finally {
+                try {
+                    retriever.release()
+                } catch (_: Exception) {
+                    // Sudah dilepas.
+                }
+            }
+        }
+        if (duration > 0) cache[url] = duration
+    }
+}
+
+private fun formatVoiceTime(ms: Int): String {
+    val totalSeconds = (ms.coerceAtLeast(0) + 500) / 1000
+    return "%d:%02d".format(Locale.getDefault(), totalSeconds / 60, totalSeconds % 60)
+}
+
+@Composable
+private fun VoiceNotePlayerView(
+    playerKey: String,
+    audioUrl: String,
+    sender: String
+) {
+    val isActive = VoiceNotePlayer.activeKey == playerKey
+    val isPlaying = isActive && VoiceNotePlayer.isPlaying
+    val isLoading = isActive && VoiceNotePlayer.isLoading
+    val hasError = VoiceNotePlayer.errorKey == playerKey
+    val durationMs = if (isActive && VoiceNotePlayer.durationMs > 0) {
+        VoiceNotePlayer.durationMs
+    } else {
+        VoiceNoteDurations.cache[audioUrl] ?: 0
+    }
+    val positionMs = if (isActive) VoiceNotePlayer.positionMs else 0
+
+    LaunchedEffect(audioUrl) {
+        VoiceNoteDurations.load(audioUrl)
+    }
+    val progress = if (durationMs > 0) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else {
+        0f
+    }
+
+    // Ikuti posisi putar selama voice ini bunyi.
+    LaunchedEffect(isActive, isPlaying) {
+        while (isActive && isPlaying) {
+            VoiceNotePlayer.refreshPosition()
+            delay(200)
+        }
+    }
+    DisposableEffect(playerKey) {
+        onDispose { VoiceNotePlayer.stopIfActive(playerKey) }
+    }
+
+    // Tinggi batang waveform tetap per URL agar tidak berubah-ubah saat recompose.
+    val barHeights = remember(audioUrl) {
+        var seed = audioUrl.hashCode()
+        List(28) {
+            seed = seed * 1103515245 + 12345
+            6 + ((seed ushr 16) and 0x7fff) % 17
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .widthIn(min = 220.dp, max = 300.dp)
+            .padding(top = 4.dp, end = 4.dp, bottom = 2.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(CircleShape)
+                    .background(MuseColors.Accent)
+                    .clickable { VoiceNotePlayer.toggle(playerKey, audioUrl) },
+                contentAlignment = Alignment.Center
+            ) {
+                if (isLoading) {
+                    CircularProgressIndicator(
+                        color = MuseColors.InkOnAccent,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(20.dp)
+                    )
+                } else {
+                    Icon(
+                        imageVector = if (isPlaying) {
+                            Icons.Rounded.Pause
+                        } else {
+                            Icons.Rounded.PlayArrow
+                        },
+                        contentDescription = if (isPlaying) {
+                            "Jeda voice note"
+                        } else {
+                            "Putar voice note"
+                        },
+                        tint = MuseColors.InkOnAccent,
+                        modifier = Modifier.size(26.dp)
+                    )
+                }
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                    modifier = Modifier.height(24.dp)
+                ) {
+                    barHeights.forEachIndexed { index, barHeight ->
+                        val played = (index + 1).toFloat() / barHeights.size <= progress
+                        Box(
+                            modifier = Modifier
+                                .width(3.dp)
+                                .height(barHeight.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(
+                                    if (played) MuseColors.Accent else MuseColors.BorderStrong
+                                )
+                        )
+                    }
+                }
+                Text(
+                    text = when {
+                        hasError -> "Gagal memuat voice, ketuk untuk coba lagi"
+                        isLoading -> "Memuat voice..."
+                        durationMs > 0 -> "${formatVoiceTime(positionMs)} / " +
+                            formatVoiceTime(durationMs)
+                        else -> "0:00"
+                    },
+                    style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
+                    color = if (hasError) MuseColors.StatusDanger else MuseColors.TextMuted,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Box(contentAlignment = Alignment.BottomEnd) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .background(MuseColors.AccentSoft),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = sender.take(1).uppercase(),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MuseColors.AccentText
+                    )
+                }
+                Box(
+                    modifier = Modifier
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(MuseColors.Accent),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Mic,
+                        contentDescription = null,
+                        tint = MuseColors.InkOnAccent,
+                        modifier = Modifier.size(10.dp)
+                    )
                 }
             }
         }

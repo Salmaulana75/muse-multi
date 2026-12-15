@@ -111,6 +111,7 @@ internal fun GroupRoomPage(
 ) {
     val context = LocalContext.current
     var localError by remember { mutableStateOf<String?>(null) }
+    var showSpaceConfig by remember { mutableStateOf(false) }
     var draftFieldValue by remember { mutableStateOf(TextFieldValue(room.draft)) }
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
@@ -205,6 +206,22 @@ internal fun GroupRoomPage(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
+                    onClick = { showSpaceConfig = true },
+                    shape = CircleShape,
+                    color = MuseColors.SurfaceWhite,
+                    border = BorderStroke(1.dp, MuseColors.BorderSubtle)
+                ) {
+                    Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Rounded.Tune,
+                            contentDescription = "Pengaturan Cloudflare Space",
+                            tint = MuseColors.TextPrimary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+
                 if (room.config.isConfigured) {
                     Surface(
                         onClick = { room.refreshNow() },
@@ -301,7 +318,7 @@ internal fun GroupRoomPage(
                         }
 
                         Button(
-                            onClick = { room.refreshNow() },
+                            onClick = { showSpaceConfig = true },
                             shape = CircleShape,
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MuseColors.Accent,
@@ -311,7 +328,7 @@ internal fun GroupRoomPage(
                                 .fillMaxWidth()
                                 .height(48.dp)
                         ) {
-                            Text("Hubungkan Ulang Space", style = MaterialTheme.typography.labelLarge)
+                            Text("Isi Pengaturan Cloudflare", style = MaterialTheme.typography.labelLarge)
                         }
                     }
                 }
@@ -713,7 +730,7 @@ internal fun GroupRoomPage(
                                 localError = room.send()
                                 runCatching { composerFocusRequester.requestFocus() }
                             } else {
-                                room.refreshNow()
+                                showSpaceConfig = true
                             }
                         },
                         enabled = room.draft.isNotBlank() && !room.isSending,
@@ -741,6 +758,25 @@ internal fun GroupRoomPage(
                 }
             }
         }
+    }
+
+    if (showSpaceConfig) {
+        SpaceConfigSheet(
+            currentConfig = room.config,
+            isTesting = room.isTestingConnection,
+            statusMessage = room.connectionStatus,
+            onDismiss = { showSpaceConfig = false },
+            onSaveAndTest = { config ->
+                room.updateConfig(config) { success, _ ->
+                    if (success) showSpaceConfig = false
+                }
+            },
+            onCreateNewPrivateRoom = {
+                room.createNewPrivateRoom { success, _ ->
+                    if (success) showSpaceConfig = false
+                }
+            }
+        )
     }
 }
 

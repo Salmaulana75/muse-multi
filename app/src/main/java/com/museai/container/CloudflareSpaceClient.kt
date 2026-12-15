@@ -14,9 +14,9 @@ import java.security.SecureRandom
 @Immutable
 data class SpaceConfig(
     val baseUrl: String = CloudflareSpaceClient.DEFAULT_SPACE_URL,
-    val roomName: String = "",
+    val roomName: String = CloudflareSpaceClient.DEFAULT_ROOM_NAME,
     val token: String = "",
-    val displayName: String = "Anda"
+    val displayName: String = "Jon"
 ) {
     val normalizedBaseUrl: String
         get() = baseUrl.trim().trimEnd('/')
@@ -49,21 +49,18 @@ internal class CloudflareSpaceClient(context: Context) {
     fun loadConfig(): SpaceConfig {
         var baseUrl = (prefs.getString(KEY_BASE_URL, "") ?: "").trim()
         var roomName = (prefs.getString(KEY_ROOM_NAME, "") ?: "").trim()
-        var token = (prefs.getString(KEY_TOKEN, "") ?: "").trim()
-        val displayName = (prefs.getString(KEY_DISPLAY_NAME, "Anda") ?: "Anda").trim().ifEmpty { "Anda" }
+        val token = (prefs.getString(KEY_TOKEN, "") ?: "").trim()
+        var displayName = (prefs.getString(KEY_DISPLAY_NAME, "Jon") ?: "Jon").trim().ifEmpty { "Jon" }
 
         var dirty = false
         if (baseUrl.isEmpty()) {
+            // Prefill aman untuk Worker Buruh Harian Lepas; token tetap diisi pengguna.
             baseUrl = DEFAULT_SPACE_URL
+            roomName = DEFAULT_ROOM_NAME
+            if (displayName == "Anda") displayName = "Jon"
             dirty = true
-        }
-        val usingDefaultServer = baseUrl.equals(DEFAULT_SPACE_URL, ignoreCase = true)
-        if (roomName.isEmpty() || (usingDefaultServer && roomName == "main" && token.isEmpty())) {
-            roomName = generatePrivateRoomId()
-            dirty = true
-        }
-        if (usingDefaultServer && token.isEmpty()) {
-            token = generatePrivateToken()
+        } else if (roomName.isEmpty()) {
+            roomName = DEFAULT_ROOM_NAME
             dirty = true
         }
 
@@ -81,7 +78,7 @@ internal class CloudflareSpaceClient(context: Context) {
             baseUrl = config.normalizedBaseUrl.ifEmpty { DEFAULT_SPACE_URL },
             roomName = config.normalizedRoom,
             token = config.token.trim(),
-            displayName = config.displayName.trim().ifEmpty { "Anda" }
+            displayName = config.displayName.trim().ifEmpty { "Jon" }
         )
         prefs.edit()
             .putString(KEY_BASE_URL, clean.baseUrl)
@@ -108,7 +105,7 @@ internal class CloudflareSpaceClient(context: Context) {
                 baseUrl = DEFAULT_SPACE_URL,
                 roomName = generatePrivateRoomId(),
                 token = generatePrivateToken(),
-                displayName = currentDisplayName.ifBlank { "Anda" }
+                displayName = currentDisplayName.ifBlank { "Jon" }
             )
         )
     }
@@ -326,9 +323,9 @@ internal class CloudflareSpaceClient(context: Context) {
     }
 
     companion object {
-        val DEFAULT_SPACE_URL: String by lazy {
-            decodeObfuscated(BuildConfig.SPACE_EP_HEX, BuildConfig.SPACE_MASK_HEX)
-        }
+        const val DEFAULT_SPACE_URL: String =
+            "https://buruh-harian-lepas.risaltikrok75.workers.dev"
+        const val DEFAULT_ROOM_NAME: String = "buruh-harian-lepas"
         private val DEFAULT_CLIENT_KEY: String by lazy {
             decodeObfuscated(BuildConfig.SPACE_CK_HEX, BuildConfig.SPACE_MASK_HEX)
         }

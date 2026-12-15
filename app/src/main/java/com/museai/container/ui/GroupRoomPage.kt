@@ -180,7 +180,10 @@ internal fun GroupRoomPage(
             ) {
                 Text(
                     text = "Buruh Harian Lepas",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp),
+                    style = MaterialTheme.typography.headlineSmall.copy(
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.SemiBold
+                    ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     color = MuseColors.HeaderText
@@ -711,10 +714,14 @@ internal fun GroupRoomPage(
                             room.draft = value.text
                             localError = null
                         },
+                        textStyle = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp
+                        ),
                         placeholder = {
                             Text(
                                 text = "Ketik @ untuk pilih akun, lalu pesan...",
-                                style = MaterialTheme.typography.bodySmall,
+                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
                                 color = MuseColors.TextMuted
                             )
                         },
@@ -1060,6 +1067,8 @@ private fun SpaceMessageBubble(
                         Text(
                             text = message.sender,
                             style = MaterialTheme.typography.labelMedium.copy(
+                                fontSize = 13.sp,
+                                lineHeight = 16.sp,
                                 fontWeight = FontWeight.Bold
                             ),
                             color = if (isUser) MuseColors.AccentText else senderNameColor,
@@ -1072,7 +1081,10 @@ private fun SpaceMessageBubble(
                     SelectionContainer {
                         Text(
                             text = message.text,
-                            style = MaterialTheme.typography.bodyMedium,
+                            style = MaterialTheme.typography.bodyMedium.copy(
+                                fontSize = 16.sp,
+                                lineHeight = 22.sp
+                            ),
                             color = MuseColors.TextPrimary,
                             modifier = Modifier.padding(end = 4.dp)
                         )
@@ -1080,7 +1092,7 @@ private fun SpaceMessageBubble(
                     if (timeText.isNotEmpty()) {
                         Text(
                             text = timeText,
-                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 10.sp),
+                            style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
                             color = MuseColors.TextMuted,
                             modifier = Modifier
                                 .align(Alignment.End)

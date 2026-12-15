@@ -149,9 +149,12 @@ class MuseWebViewManager {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(0xFF060A07.toInt())
-            isVerticalScrollBarEnabled = true
+            // Hardware layer + no scrollbar/overscroll glow: cheaper scrolling
+            // frames. Profile isolation and cookies are untouched.
+            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            overScrollMode = View.OVER_SCROLL_NEVER
             setWebViewFocusability(this, allowFocus = !forBackground)
 
             addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {

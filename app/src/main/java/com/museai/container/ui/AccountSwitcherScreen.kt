@@ -1,7 +1,8 @@
 package com.museai.container.ui
 
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -72,6 +73,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -79,7 +81,6 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -97,13 +98,12 @@ import com.museai.container.R
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.roundToInt
 
 private fun cardGradientColors(accentId: String): Pair<Color, Color> = when (AccentPreset.fromId(accentId)) {
     AccentPreset.CYAN -> Color(0xFF1F74EA) to Color(0xFF5DC4F6)      // Ocean Sky-Cobalt (reference VISA card)
@@ -173,7 +173,7 @@ fun AccountSwitcherScreen(
         Box(modifier = Modifier.fillMaxSize()) {
             Crossfade(
                 targetState = selectedHomeTab,
-                animationSpec = tween(durationMillis = 150),
+                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
                 label = "home_tab_crossfade"
             ) { tab ->
                 when (tab) {
@@ -671,10 +671,16 @@ private fun SwipeableAccountCardDeck(
     modifier: Modifier = Modifier
 ) {
     val scope = rememberCoroutineScope()
-    val dragY = remember { Animatable(0f) }
+    // Drag offset as plain float state: written directly on each drag event and
+    // read only inside graphicsLayer, so dragging updates the draw layer
+    // without recomposing the deck or launching a coroutine per event.
+    var dragY by remember { mutableFloatStateOf(0f) }
+    var settleJob by remember { mutableStateOf<Job?>(null) }
     val density = LocalDensity.current
     val swipeThresholdPx = with(density) { 54.dp.toPx() }
     val throwDistancePx = with(density) { 170.dp.toPx() }
+    val stackStepPx = with(density) { 22.dp.toPx() }
+    val stackRisePx = with(density) { 18.dp.toPx() }
 
     val frontAccount = accounts[frontIndex]
     val (frontStartColor, frontEndColor) = cardGradientColors(frontAccount.accentId)
@@ -696,13 +702,13 @@ private fun SwipeableAccountCardDeck(
                     .fillMaxWidth(0.84f)
                     .height(64.dp)
                     .offset(y = 10.dp)
-                    .blur(26.dp)
                     .clip(CircleShape)
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(
-                                frontStartColor.copy(alpha = 0.45f),
-                                frontEndColor.copy(alpha = 0.45f)
+                                frontStartColor.copy(alpha = 0.16f),
+                                frontEndColor.copy(alpha = 0.28f),
+                                frontStartColor.copy(alpha = 0.16f)
                             )
                         )
                     )
@@ -714,73 +720,88 @@ private fun SwipeableAccountCardDeck(
                 val account = accounts[accountIndex]
                 val isFront = depth == 0
                 val isWarm = account.id in warmAccountIds
-                val dragProgress = (abs(dragY.value) / swipeThresholdPx).coerceIn(0f, 1f)
-
-                val baseOffsetY = (-depth * 22).dp
-                val animatedOffsetY = if (isFront) 0.dp else baseOffsetY + (18.dp * dragProgress)
                 val baseScale = 1f - (depth * 0.065f)
-                val animatedScale = if (isFront) {
-                    1f - (0.04f * dragProgress)
-                } else {
-                    baseScale + (0.055f * dragProgress)
-                }
 
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(206.dp)
-                        .offset(y = animatedOffsetY)
-                        .offset {
-                            if (isFront) IntOffset(0, dragY.value.roundToInt()) else IntOffset.Zero
-                        }
                         .graphicsLayer {
-                            scaleX = animatedScale
-                            scaleY = animatedScale
+                            // dragY is read here (draw phase) only, so a drag
+                            // frame never recomposes or relayouts the deck.
+                            val dragProgress = (abs(dragY) / swipeThresholdPx).coerceIn(0f, 1f)
+                            val scale = if (isFront) {
+                                1f - (0.04f * dragProgress)
+                            } else {
+                                baseScale + (0.055f * dragProgress)
+                            }
+                            scaleX = scale
+                            scaleY = scale
+                            translationY = if (isFront) {
+                                dragY
+                            } else {
+                                -depth * stackStepPx + stackRisePx * dragProgress
+                            }
                             if (isFront) {
-                                alpha = (1f - (abs(dragY.value) / (throwDistancePx * 1.4f))).coerceIn(0.35f, 1f)
+                                alpha = (1f - (abs(dragY) / (throwDistancePx * 1.4f))).coerceIn(0.35f, 1f)
                             }
                         }
                         .then(
                             if (isFront && accounts.size > 1) {
                                 Modifier.pointerInput(frontIndex, accounts.size) {
                                     detectVerticalDragGestures(
+                                        onDragStart = { settleJob?.cancel() },
                                         onDragEnd = {
-                                            scope.launch {
-                                                val current = dragY.value
+                                            val current = dragY
+                                            settleJob = scope.launch {
                                                 when {
                                                     current < -swipeThresholdPx -> {
-                                                        dragY.animateTo(-throwDistancePx, tween(120))
+                                                        animate(
+                                                            initialValue = current,
+                                                            targetValue = -throwDistancePx,
+                                                            animationSpec = tween(170, easing = FastOutSlowInEasing)
+                                                        ) { value, _ -> dragY = value }
                                                         onSwipeNext()
-                                                        dragY.snapTo(0f)
+                                                        dragY = 0f
                                                     }
                                                     current > swipeThresholdPx -> {
-                                                        dragY.animateTo(throwDistancePx, tween(120))
+                                                        animate(
+                                                            initialValue = current,
+                                                            targetValue = throwDistancePx,
+                                                            animationSpec = tween(170, easing = FastOutSlowInEasing)
+                                                        ) { value, _ -> dragY = value }
                                                         onSwipePrev()
-                                                        dragY.snapTo(0f)
+                                                        dragY = 0f
                                                     }
                                                     else -> {
-                                                        dragY.animateTo(
-                                                            0f,
-                                                            spring(
-                                                                dampingRatio = Spring.DampingRatioMediumBouncy,
-                                                                stiffness = Spring.StiffnessMedium
+                                                        animate(
+                                                            initialValue = current,
+                                                            targetValue = 0f,
+                                                            animationSpec = spring(
+                                                                dampingRatio = 0.82f,
+                                                                stiffness = Spring.StiffnessMediumLow
                                                             )
-                                                        )
+                                                        ) { value, _ -> dragY = value }
                                                     }
                                                 }
                                             }
                                         },
                                         onDragCancel = {
-                                            scope.launch {
-                                                dragY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+                                            val current = dragY
+                                            settleJob = scope.launch {
+                                                animate(
+                                                    initialValue = current,
+                                                    targetValue = 0f,
+                                                    animationSpec = spring(
+                                                        dampingRatio = 0.9f,
+                                                        stiffness = Spring.StiffnessMedium
+                                                    )
+                                                ) { value, _ -> dragY = value }
                                             }
                                         }
                                     ) { change, dragAmount ->
                                         change.consume()
-                                        scope.launch {
-                                            val clamped = (dragY.value + dragAmount).coerceIn(-throwDistancePx, throwDistancePx)
-                                            dragY.snapTo(clamped)
-                                        }
+                                        dragY = (dragY + dragAmount).coerceIn(-throwDistancePx, throwDistancePx)
                                     }
                                 }
                             } else {
@@ -1029,11 +1050,11 @@ private fun WalletAccountCard(
                     .height(78.dp)
                     .align(Alignment.BottomCenter)
             ) {
-                // Blurred frosted backdrop layer
+                // Frosted tint layer (gradient only; a real blur here is
+                // re-rendered on every drag frame and causes jank)
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .blur(18.dp)
                         .background(
                             Brush.horizontalGradient(
                                 colors = listOf(

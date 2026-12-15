@@ -4,7 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.widget.Toast
-import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -23,7 +23,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -67,18 +66,20 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -88,11 +89,10 @@ import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
-import kotlin.math.roundToInt
 import com.museai.container.GroupRoom
 import com.museai.container.RoomMember
 import com.museai.container.SpaceConfig
@@ -427,8 +427,13 @@ internal fun GroupRoomPage(
                         }
                     }
                 } else {
-                    items(room.messages, key = { it.id }) { msg ->
+                    items(
+                        room.messages,
+                        key = { it.id },
+                        contentType = { "space_message" }
+                    ) { msg ->
                         SwipeableReplyMessageItem(
+                            modifier = Modifier.animateItem(),
                             message = msg,
                             members = room.members,
                             onSwipeReply = { swipedMsg ->
@@ -782,6 +787,7 @@ internal fun GroupRoomPage(
 
 @Composable
 private fun SwipeableReplyMessageItem(
+    modifier: Modifier = Modifier,
     message: SpaceMessage,
     members: List<RoomMember>,
     onSwipeReply: (SpaceMessage) -> Unit,
@@ -794,37 +800,60 @@ private fun SwipeableReplyMessageItem(
     val scope = rememberCoroutineScope()
     val maxDragPx = with(density) { 78.dp.toPx() }
     val triggerPx = with(density) { 48.dp.toPx() }
-    val offsetX = remember(message.id) { Animatable(0f) }
+    // Swipe offset as plain float state, read only in graphicsLayer below,
+    // so swiping a message does not recompose the bubble every frame.
+    var offsetX by remember(message.id) { mutableFloatStateOf(0f) }
+    var settleJob by remember(message.id) { mutableStateOf<Job?>(null) }
     var hapticTriggered by remember(message.id) { mutableStateOf(false) }
 
-    val leftProgress = ((-offsetX.value) / triggerPx).coerceIn(0f, 1f)
-    val rightProgress = ((offsetX.value) / triggerPx).coerceIn(0f, 1f)
+    val showLeftIndicator by remember(message.id, triggerPx) {
+        derivedStateOf { offsetX < -triggerPx * 0.05f }
+    }
+    val showRightIndicator by remember(message.id, triggerPx) {
+        derivedStateOf { offsetX > triggerPx * 0.05f }
+    }
+    val leftReached by remember(message.id, triggerPx) {
+        derivedStateOf { offsetX <= -triggerPx }
+    }
+    val rightReached by remember(message.id, triggerPx) {
+        derivedStateOf { offsetX >= triggerPx }
+    }
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .pointerInput(message.id) {
                 detectHorizontalDragGestures(
+                    onDragStart = { settleJob?.cancel() },
                     onDragEnd = {
-                        val current = offsetX.value
+                        val current = offsetX
                         hapticTriggered = false
                         when {
                             -current >= triggerPx -> onSwipeReply(message)
                             current >= triggerPx -> onSwipeTagOnly(message)
                         }
-                        scope.launch {
-                            offsetX.animateTo(0f, animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f))
+                        settleJob = scope.launch {
+                            animate(
+                                initialValue = current,
+                                targetValue = 0f,
+                                animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+                            ) { value, _ -> offsetX = value }
                         }
                     },
                     onDragCancel = {
+                        val current = offsetX
                         hapticTriggered = false
-                        scope.launch {
-                            offsetX.animateTo(0f, animationSpec = spring(dampingRatio = 0.78f, stiffness = 500f))
+                        settleJob = scope.launch {
+                            animate(
+                                initialValue = current,
+                                targetValue = 0f,
+                                animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+                            ) { value, _ -> offsetX = value }
                         }
                     },
                     onHorizontalDrag = { _, dragAmount ->
-                        val next = (offsetX.value + dragAmount).coerceIn(-maxDragPx, maxDragPx)
-                        scope.launch { offsetX.snapTo(next) }
+                        val next = (offsetX + dragAmount).coerceIn(-maxDragPx, maxDragPx)
+                        offsetX = next
                         val absNext = kotlin.math.abs(next)
                         if (!hapticTriggered && absNext >= triggerPx) {
                             hapticTriggered = true
@@ -837,21 +866,23 @@ private fun SwipeableReplyMessageItem(
             }
     ) {
         // Right swipe indicator: tag name only (@)
-        if (rightProgress > 0.05f) {
+        if (showRightIndicator) {
             Surface(
                 shape = CircleShape,
-                color = if (rightProgress >= 1f) MuseColors.Accent else MuseColors.AccentSoft,
+                color = if (rightReached) MuseColors.Accent else MuseColors.AccentSoft,
                 modifier = Modifier
                     .align(Alignment.CenterStart)
                     .padding(start = 6.dp)
                     .size(34.dp)
-                    .alpha(rightProgress)
+                    .graphicsLayer {
+                        alpha = (offsetX / triggerPx).coerceIn(0f, 1f)
+                    }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.Rounded.AlternateEmail,
                         contentDescription = "Tag nama akun",
-                        tint = if (rightProgress >= 1f) Color.White else MuseColors.Accent,
+                        tint = if (rightReached) Color.White else MuseColors.Accent,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -859,21 +890,23 @@ private fun SwipeableReplyMessageItem(
         }
 
         // Left swipe indicator: quote reply
-        if (leftProgress > 0.05f) {
+        if (showLeftIndicator) {
             Surface(
                 shape = CircleShape,
-                color = if (leftProgress >= 1f) MuseColors.Accent else MuseColors.AccentSoft,
+                color = if (leftReached) MuseColors.Accent else MuseColors.AccentSoft,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
                     .padding(end = 6.dp)
                     .size(34.dp)
-                    .alpha(leftProgress)
+                    .graphicsLayer {
+                        alpha = ((-offsetX) / triggerPx).coerceIn(0f, 1f)
+                    }
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.Reply,
                         contentDescription = "Balas pesan ini",
-                        tint = if (leftProgress >= 1f) Color.White else MuseColors.Accent,
+                        tint = if (leftReached) Color.White else MuseColors.Accent,
                         modifier = Modifier.size(18.dp)
                     )
                 }
@@ -883,7 +916,7 @@ private fun SwipeableReplyMessageItem(
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .graphicsLayer { translationX = offsetX }
         ) {
             SpaceMessageBubble(
                 message = message,

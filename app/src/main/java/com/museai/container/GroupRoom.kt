@@ -491,12 +491,19 @@ internal class GroupRoom(
                         async(Dispatchers.Default) {
                             val mutex = accountMutexes.computeIfAbsent(member.account.id) { Mutex() }
                             try {
+                                if (mutex.isLocked) {
+                                    statusByAccount[member.account.id] =
+                                        "${member.account.label} mengantre, menunggu giliran..."
+                                    scope.launch(Dispatchers.Main) { publishAggregateStatus() }
+                                }
                                 mutex.withLock {
                                     val turnResult = bridge.dispatchTurn(
                                         member = member,
                                         roomName = activeConfig.normalizedRoom,
                                         allMembers = roster,
-                                        recentMessages = snapshotMessages,
+                                        // Konteks segar saat giliran tiba (termasuk balasan
+                                        // yang masuk selama pesan ini mengantre).
+                                        recentMessages = messages.toList().ifEmpty { snapshotMessages },
                                         latestUserText = latestUserText,
                                         mandorMember = roster.firstOrNull { it.isMandor },
                                         replyTo = replyTo,

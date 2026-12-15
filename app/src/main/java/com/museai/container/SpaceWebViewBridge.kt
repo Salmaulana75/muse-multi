@@ -13,6 +13,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import kotlin.coroutines.resume
 
@@ -103,8 +104,25 @@ internal class SpaceWebViewBridge(
             mandorMember = mandorMember
         )
 
+        // 3b. Jangan injeksi saat agen masih generating (tombol kirim bisa jadi
+        // tombol stop / composer terkunci) — tunggu sampai idle dulu.
+        if (!awaitIdleBeforeInject(webView, account.label, onProgress)) {
+            return Result.failure(
+                IllegalStateException(
+                    "${account.label} masih menjawab tugas sebelumnya. Pesan grup belum terkirim, coba kirim lagi sebentar lagi."
+                )
+            )
+        }
+
         onProgress("Mengirim ke ${account.label}...")
-        val submitted = submitPrompt(webView, prompt)
+        val submitted = submitPromptWithRetry(
+            webView = webView,
+            prompt = prompt,
+            baselineUserCount = baselineUserCount,
+            marker = latestUserText,
+            label = account.label,
+            onProgress = onProgress
+        )
         if (!submitted) {
             return Result.failure(
                 IllegalStateException("Gagal mengirim pesan ke kotak chat ${account.label}.")
@@ -145,7 +163,7 @@ internal class SpaceWebViewBridge(
         onProgress: (String) -> Unit = {}
     ): ComposerState {
         var loginHits = 0
-        for (attempt in 0 until 84) {
+        for (attempt in 0 until 200) {
             val probe = evalJson(webView, PROBE_COMPOSER_JS)
             if (probe != null) {
                 val hasComposer = probe.optBoolean("hasComposer", false)
@@ -162,16 +180,79 @@ internal class SpaceWebViewBridge(
                 } else {
                     loginHits = 0
                 }
-                if (attempt == 6 || attempt == 22 || attempt == 44) {
+                if (attempt % 22 == 6) {
                     pokeWebView(webView)
                 }
-                if (attempt == 16) {
+                if (attempt == 16 || attempt == 90) {
                     onProgress("Memuat muse.ai untuk $label...")
                 }
             }
             delay(150L)
         }
         return ComposerState.TIMEOUT
+    }
+
+
+    /** Tunggu agen selesai generating sebelum injeksi; false bila >90 detik masih sibuk. */
+    private suspend fun awaitIdleBeforeInject(
+        webView: WebView,
+        label: String,
+        onProgress: (String) -> Unit
+    ): Boolean {
+        val startMs = System.currentTimeMillis()
+        var announced = false
+        while (System.currentTimeMillis() - startMs < 90_000L) {
+            val probe = evalJson(webView, PROBE_GENERATING_JS) ?: return true
+            if (!probe.optBoolean("isGenerating", false)) return true
+            if (!announced) {
+                announced = true
+                onProgress("$label masih menjawab, pesan mengantre...")
+            }
+            delay(500L)
+        }
+        return false
+    }
+
+    /** True bila prompt sudah terkirim (node user baru berisi marker) — anti kirim dobel saat retry. */
+    private suspend fun promptAlreadySent(
+        webView: WebView,
+        baselineUserCount: Int,
+        marker: String
+    ): Boolean {
+        val js = buildCheckSentJs(baselineUserCount, JSONObject.quote(marker))
+        return evalJson(webView, js)?.optBoolean("sent", false) == true
+    }
+
+    /**
+     * Kirim prompt dengan retry bertahap. Sebelum tiap retry, verifikasi prompt
+     * belum terkirim agar tidak dobel; submitPrompt sendiri melewati injeksi
+     * ulang bila teks prompt masih ada di composer.
+     */
+    private suspend fun submitPromptWithRetry(
+        webView: WebView,
+        prompt: String,
+        baselineUserCount: Int,
+        marker: String,
+        label: String,
+        onProgress: (String) -> Unit
+    ): Boolean {
+        val backoffsMs = longArrayOf(0L, 900L, 1_800L, 3_200L)
+        for ((index, backoff) in backoffsMs.withIndex()) {
+            if (backoff > 0L) {
+                if (promptAlreadySent(webView, baselineUserCount, marker)) return true
+                onProgress("Mencoba lagi mengirim ke $label (${index + 1}/${backoffsMs.size})...")
+                pokeWebView(webView)
+                delay(backoff)
+                if (promptAlreadySent(webView, baselineUserCount, marker)) return true
+                // Composer bisa hilang sesaat saat halaman memuat ulang; tunggu lagi.
+                if (awaitComposerReady(webView, label, onProgress) != ComposerState.READY) {
+                    continue
+                }
+            }
+            if (submitPrompt(webView, prompt)) return true
+            if (promptAlreadySent(webView, baselineUserCount, marker)) return true
+        }
+        return promptAlreadySent(webView, baselineUserCount, marker)
     }
 
     private suspend fun submitPrompt(webView: WebView, prompt: String): Boolean {
@@ -188,11 +269,18 @@ internal class SpaceWebViewBridge(
             delay(60L)
         }
 
-        val quoted = JSONObject.quote(prompt)
-        val injectResult = evalJson(webView, buildInjectPromptJs(quoted))
-        if (injectResult?.optBoolean("injected", false) != true) {
-            Log.w(TAG, "Inject failed: $injectResult")
-            return false
+        // Bila teks prompt masih ada di composer (retry), jangan injeksi ulang —
+        // cukup coba tombol kirim lagi agar tidak dobel/tertimpa.
+        val promptHead = JSONObject.quote(prompt.take(80))
+        val alreadyInComposer = evalJson(webView, buildComposerContainsJs(promptHead))
+            ?.optBoolean("contains", false) == true
+        if (!alreadyInComposer) {
+            val quoted = JSONObject.quote(prompt)
+            val injectResult = evalJson(webView, buildInjectPromptJs(quoted))
+            if (injectResult?.optBoolean("injected", false) != true) {
+                Log.w(TAG, "Inject failed: $injectResult")
+                return false
+            }
         }
 
         delay(100L)
@@ -209,26 +297,34 @@ internal class SpaceWebViewBridge(
                 viewportH = sendRect.optDouble("vh", 0.0).toFloat()
             )
             nativeClicked = true
+            Log.d(TAG, "Native send tap dispatched")
             delay(220L)
             if (evalJson(webView, CHECK_COMPOSER_EMPTY_JS)?.optBoolean("isEmpty", false) == true) {
                 return true
             }
         }
 
-        // JS click fallback if native tap didn't clear composer
-        val clickResult = evalJson(webView, CLICK_SEND_JS)
-        delay(280L)
-        if (evalJson(webView, CHECK_COMPOSER_EMPTY_JS)?.optBoolean("isEmpty", false) == true ||
-            clickResult?.optBoolean("clicked", false) == true
-        ) {
-            return true
-        }
+        // JS click fallback if native tap didn't clear composer.
+        // Sukses hanya bila composer benar-benar kosong; "clicked" saja tidak
+        // cukup (klik bisa mengenai tombol lain / tidak memicu kirim).
+        evalJson(webView, CLICK_SEND_JS)
+        if (awaitComposerEmpty(webView)) return true
 
         // Enter key fallback
         evalJson(webView, PRESS_ENTER_JS)
-        delay(320L)
-        val finalCheck = evalJson(webView, CHECK_COMPOSER_EMPTY_JS)
-        return finalCheck?.optBoolean("isEmpty", false) == true || nativeClicked
+        return awaitComposerEmpty(webView)
+    }
+
+
+    /** Poll composer kosong sampai ~1,2 detik setelah klik kirim. */
+    private suspend fun awaitComposerEmpty(webView: WebView): Boolean {
+        repeat(6) {
+            delay(200L)
+            if (evalJson(webView, CHECK_COMPOSER_EMPTY_JS)?.optBoolean("isEmpty", false) == true) {
+                return true
+            }
+        }
+        return false
     }
 
     private suspend fun awaitAssistantReply(
@@ -444,8 +540,9 @@ internal class SpaceWebViewBridge(
     }
 
     private suspend fun evalJson(webView: WebView, script: String): JSONObject? =
-        withContext(Dispatchers.Main) {
-            suspendCancellableCoroutine { cont ->
+        withTimeoutOrNull(5_000L) {
+            withContext(Dispatchers.Main) {
+                suspendCancellableCoroutine { cont ->
                 runCatching {
                     webView.evaluateJavascript(script) { raw ->
                         if (!cont.isActive) return@evaluateJavascript
@@ -454,6 +551,7 @@ internal class SpaceWebViewBridge(
                     }
                 }.onFailure {
                     if (cont.isActive) cont.resume(null)
+                }
                 }
             }
         }
@@ -782,6 +880,44 @@ internal class SpaceWebViewBridge(
               if (!el) return JSON.stringify({ isEmpty: true });
               var txt = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') ? (el.value || '') : (el.innerText || el.textContent || '');
               return JSON.stringify({ isEmpty: txt.trim().length === 0 });
+            })();
+        """.trimIndent()
+
+
+        private val PROBE_GENERATING_JS = """
+            (function() {
+              $QUERY_ASSISTANT_FN
+              return JSON.stringify({ isGenerating: isGeneratingNow() });
+            })();
+        """.trimIndent()
+
+        private fun buildCheckSentJs(baselineUserCount: Int, markerQuoted: String): String = """
+            (function() {
+              $QUERY_ASSISTANT_FN
+              var users = Array.prototype.slice.call(document.querySelectorAll(
+                '[data-message-item][data-message-role="user"], ' +
+                '[data-message-author-role="user"], ' +
+                '[data-testid*="user-message" i], ' +
+                '[data-role="user"]'
+              ));
+              var marker = normalizeText($markerQuoted);
+              var sent = users.slice($baselineUserCount).some(function(node) {
+                return marker && normalizeText(cleanText(node)).indexOf(marker) !== -1;
+              });
+              return JSON.stringify({ sent: sent, userCount: users.length });
+            })();
+        """.trimIndent()
+
+        private fun buildComposerContainsJs(headQuoted: String): String = """
+            (function() {
+              $FIND_COMPOSER_FN
+              var el = findComposer();
+              if (!el) return JSON.stringify({ contains: false });
+              var txt = (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT')
+                ? (el.value || '') : (el.innerText || el.textContent || '');
+              var head = String($headQuoted).replace(/\s+/g, ' ').trim().slice(0, 60);
+              var norm = String(txt).replace(/\s+/g, ' ').trim();
+              return JSON.stringify({ contains: head.length > 0 && norm.indexOf(head) !== -1 });
             })();
         """.trimIndent()
 

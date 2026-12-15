@@ -136,7 +136,7 @@ internal class GroupRoom(
         pollingJob = scope.launch {
             fetchIncremental(initial = messages.isEmpty())
             while (isActive) {
-                delay(2500L)
+                delay(1000L)
                 fetchIncremental(initial = false)
             }
         }

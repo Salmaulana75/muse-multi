@@ -145,7 +145,7 @@ internal class SpaceWebViewBridge(
         onProgress: (String) -> Unit = {}
     ): ComposerState {
         var loginHits = 0
-        for (attempt in 0 until 52) {
+        for (attempt in 0 until 84) {
             val probe = evalJson(webView, PROBE_COMPOSER_JS)
             if (probe != null) {
                 val hasComposer = probe.optBoolean("hasComposer", false)
@@ -156,20 +156,20 @@ internal class SpaceWebViewBridge(
                 }
                 if (looksLogin) {
                     loginHits++
-                    if (loginHits >= 10) {
+                    if (loginHits >= 14) {
                         return ComposerState.LOGIN_REQUIRED
                     }
                 } else {
                     loginHits = 0
                 }
-                if (attempt == 4 || attempt == 14 || attempt == 28) {
+                if (attempt == 6 || attempt == 22 || attempt == 44) {
                     pokeWebView(webView)
                 }
-                if (attempt == 10) {
+                if (attempt == 16) {
                     onProgress("Memuat muse.ai untuk $label...")
                 }
             }
-            delay(250L)
+            delay(150L)
         }
         return ComposerState.TIMEOUT
     }
@@ -195,7 +195,7 @@ internal class SpaceWebViewBridge(
             return false
         }
 
-        delay(140L)
+        delay(100L)
 
         // Try native trusted tap directly on the Send button coordinates first
         val sendRect = evalJson(webView, FIND_SEND_BUTTON_RECT_JS)
@@ -250,16 +250,17 @@ internal class SpaceWebViewBridge(
         var lastChangedMs = 0L
         var lastNudgeMs = 0L
         var lastObservedGenerating = false
+        var sawGenerating = false
         val startMs = System.currentTimeMillis()
         val maxWaitMs = 600_000L
 
         while (System.currentTimeMillis() - startMs < maxWaitMs) {
-            delay(350L)
+            delay(200L)
             val elapsedMs = System.currentTimeMillis() - startMs
             onStillThinking((elapsedMs / 1000L).toInt())
 
             // Periodically nudge background WebView paint/focus so SSE streams never stall
-            if (elapsedMs - lastNudgeMs >= 1600L) {
+            if (elapsedMs - lastNudgeMs >= 1200L) {
                 lastNudgeMs = elapsedMs
                 nudgeBackgroundStream(webView, sendTap = lastCandidate.isEmpty() && elapsedMs in 2000L..12000L)
             }
@@ -267,6 +268,7 @@ internal class SpaceWebViewBridge(
             val state = evalJson(webView, pollJs) ?: continue
             val isGenerating = state.optBoolean("isGenerating", false)
             lastObservedGenerating = isGenerating
+            if (isGenerating) sawGenerating = true
             val nodeCandidate = state.optString("nodeCandidate", "").trim()
             val candidate = nodeCandidate.takeIf {
                 it.length >= 2 && !isNoiseStatus(it, isGenerating)
@@ -279,7 +281,10 @@ internal class SpaceWebViewBridge(
                 } else {
                     val stableForMs = elapsedMs - lastChangedMs
                     // Never publish an intermediate answer while Muse is still running tools or a task.
-                    if (!isGenerating && stableForMs >= 10_000L) {
+                    // If we actually observed generation stop, a shorter stability window is safe;
+                    // if generation was never detected, keep a longer guard against missed detection.
+                    val requiredStableMs = if (sawGenerating) 2_500L else 5_000L
+                    if (!isGenerating && stableForMs >= requiredStableMs) {
                         return lastCandidate
                     }
                 }

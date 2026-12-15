@@ -88,6 +88,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
@@ -114,6 +115,8 @@ internal fun GroupRoomPage(
     val context = LocalContext.current
     var localError by remember { mutableStateOf<String?>(null) }
     var showSpaceConfig by remember { mutableStateOf(false) }
+    var showFontSettings by remember { mutableStateOf(false) }
+    var chatFontSettings by remember { mutableStateOf(loadChatFontSettings(context)) }
     var draftFieldValue by remember { mutableStateOf(TextFieldValue(room.draft)) }
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
@@ -213,6 +216,24 @@ internal fun GroupRoomPage(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Surface(
+                    onClick = { showFontSettings = true },
+                    shape = CircleShape,
+                    color = MuseColors.SurfaceWhite,
+                    border = BorderStroke(1.dp, MuseColors.BorderSubtle)
+                ) {
+                    Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
+                        Text(
+                            text = "Aa",
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = chatFontSettings.fontFamily
+                            ),
+                            color = MuseColors.TextPrimary
+                        )
+                    }
+                }
+
                 Surface(
                     onClick = { showSpaceConfig = true },
                     shape = CircleShape,
@@ -444,6 +465,7 @@ internal fun GroupRoomPage(
                             modifier = Modifier.animateItem(),
                             message = msg,
                             members = room.members,
+                            fontSettings = chatFontSettings,
                             onSwipeReply = { swipedMsg ->
                                 val matchedMember = room.startReplyTo(swipedMsg)
                                 if (matchedMember != null) {
@@ -715,13 +737,17 @@ internal fun GroupRoomPage(
                             localError = null
                         },
                         textStyle = MaterialTheme.typography.bodyMedium.copy(
-                            fontSize = 16.sp,
-                            lineHeight = 22.sp
+                            fontSize = chatFontSettings.sizeSp.sp,
+                            lineHeight = (chatFontSettings.sizeSp + 6).sp,
+                            fontFamily = chatFontSettings.fontFamily
                         ),
                         placeholder = {
                             Text(
                                 text = "Ketik @ untuk pilih akun, lalu pesan...",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontSize = 15.sp),
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = (chatFontSettings.sizeSp - 1).coerceAtLeast(12).sp,
+                                    fontFamily = chatFontSettings.fontFamily
+                                ),
                                 color = MuseColors.TextMuted
                             )
                         },
@@ -777,6 +803,17 @@ internal fun GroupRoomPage(
         }
     }
 
+    if (showFontSettings) {
+        FontSettingsSheet(
+            current = chatFontSettings,
+            onDismiss = { showFontSettings = false },
+            onSelect = { settings ->
+                chatFontSettings = settings
+                saveChatFontSettings(context, settings)
+            }
+        )
+    }
+
     if (showSpaceConfig) {
         SpaceConfigSheet(
             currentConfig = room.config,
@@ -802,6 +839,7 @@ private fun SwipeableReplyMessageItem(
     modifier: Modifier = Modifier,
     message: SpaceMessage,
     members: List<RoomMember>,
+    fontSettings: ChatFontSettings,
     onSwipeReply: (SpaceMessage) -> Unit,
     onSwipeTagOnly: (SpaceMessage) -> Unit,
     onDeleteMessage: (SpaceMessage) -> Unit,
@@ -1067,9 +1105,10 @@ private fun SpaceMessageBubble(
                         Text(
                             text = message.sender,
                             style = MaterialTheme.typography.labelMedium.copy(
-                                fontSize = 13.sp,
-                                lineHeight = 16.sp,
-                                fontWeight = FontWeight.Bold
+                                fontSize = (fontSettings.sizeSp - 3).coerceAtLeast(11).sp,
+                                lineHeight = ((fontSettings.sizeSp - 3).coerceAtLeast(11) + 3).sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFamily = fontSettings.fontFamily
                             ),
                             color = if (isUser) MuseColors.AccentText else senderNameColor,
                             maxLines = 1,
@@ -1082,8 +1121,9 @@ private fun SpaceMessageBubble(
                         Text(
                             text = message.text,
                             style = MaterialTheme.typography.bodyMedium.copy(
-                                fontSize = 16.sp,
-                                lineHeight = 22.sp
+                                fontSize = fontSettings.sizeSp.sp,
+                                lineHeight = (fontSettings.sizeSp + 6).sp,
+                                fontFamily = fontSettings.fontFamily
                             ),
                             color = MuseColors.TextPrimary,
                             modifier = Modifier.padding(end = 4.dp)
@@ -1521,6 +1561,207 @@ private fun MandorSelector(room: GroupRoom) {
                     }
                 }
             }
+        }
+    }
+}
+
+
+// --- Pengaturan font chat grup (ukuran + gaya), tersimpan persisten ---
+
+internal data class ChatFontSettings(
+    val sizeSp: Int = 16,
+    val familyName: String = "SansSerif"
+) {
+    val fontFamily: FontFamily
+        get() = when (familyName) {
+            "Serif" -> FontFamily.Serif
+            "Monospace" -> FontFamily.Monospace
+            "Cursive" -> FontFamily.Cursive
+            else -> FontFamily.SansSerif
+        }
+}
+
+private const val CHAT_FONT_PREFS = "chat_font_settings"
+private const val KEY_FONT_SIZE = "font_size_sp"
+private const val KEY_FONT_FAMILY = "font_family"
+
+private fun loadChatFontSettings(context: Context): ChatFontSettings {
+    val prefs = context.getSharedPreferences(CHAT_FONT_PREFS, Context.MODE_PRIVATE)
+    return ChatFontSettings(
+        sizeSp = prefs.getInt(KEY_FONT_SIZE, 16),
+        familyName = prefs.getString(KEY_FONT_FAMILY, "SansSerif") ?: "SansSerif"
+    )
+}
+
+private fun saveChatFontSettings(context: Context, settings: ChatFontSettings) {
+    context.getSharedPreferences(CHAT_FONT_PREFS, Context.MODE_PRIVATE)
+        .edit()
+        .putInt(KEY_FONT_SIZE, settings.sizeSp)
+        .putString(KEY_FONT_FAMILY, settings.familyName)
+        .apply()
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun FontSettingsSheet(
+    current: ChatFontSettings,
+    onDismiss: () -> Unit,
+    onSelect: (ChatFontSettings) -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val sizeOptions = listOf(
+        14 to "Kecil",
+        16 to "Sedang",
+        18 to "Besar",
+        20 to "Sangat besar"
+    )
+    val familyOptions = listOf(
+        "SansSerif" to "Sans (biasa)",
+        "Serif" to "Serif (klasik)",
+        "Monospace" to "Monospace (mesin ketik)",
+        "Cursive" to "Cursive (tulisan tangan)"
+    )
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState,
+        containerColor = MuseColors.SurfaceWhite
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Text(
+                text = "Pengaturan Font Chat",
+                style = MaterialTheme.typography.titleMedium.copy(
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.Bold
+                ),
+                color = MuseColors.TextPrimary
+            )
+
+            Text(
+                text = "Ukuran font",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = MuseColors.TextSecondary
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                sizeOptions.forEach { (size, label) ->
+                    val selected = current.sizeSp == size
+                    Surface(
+                        onClick = { onSelect(current.copy(sizeSp = size)) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MuseColors.Accent else MuseColors.BorderSubtle
+                        )
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Aa",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = size.sp,
+                                    fontFamily = current.fontFamily
+                                ),
+                                color = MuseColors.TextPrimary
+                            )
+                            Text(
+                                text = "$label ${size}sp",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MuseColors.TextSecondary
+                            )
+                        }
+                    }
+                }
+            }
+
+            Text(
+                text = "Gaya font",
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = MuseColors.TextSecondary
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                familyOptions.forEach { (familyName, label) ->
+                    val selected = current.familyName == familyName
+                    val family = ChatFontSettings(familyName = familyName).fontFamily
+                    Surface(
+                        onClick = { onSelect(current.copy(familyName = familyName)) },
+                        shape = RoundedCornerShape(14.dp),
+                        color = if (selected) MuseColors.AccentSoft else MuseColors.SurfaceSoft,
+                        border = BorderStroke(
+                            1.dp,
+                            if (selected) MuseColors.Accent else MuseColors.BorderSubtle
+                        ),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MuseColors.TextSecondary
+                            )
+                            Text(
+                                text = "Halo bre, ini contoh tulisan di grup.",
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontSize = current.sizeSp.sp,
+                                    lineHeight = (current.sizeSp + 6).sp,
+                                    fontFamily = family
+                                ),
+                                color = MuseColors.TextPrimary
+                            )
+                        }
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MuseColors.AccentSoft,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Pratinjau",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontSize = (current.sizeSp - 3).coerceAtLeast(11).sp,
+                            fontWeight = FontWeight.Bold,
+                            fontFamily = current.fontFamily
+                        ),
+                        color = MuseColors.AccentText
+                    )
+                    Text(
+                        text = "Pesan di ruang Buruh Harian Lepas akan tampil seperti ini.",
+                        style = MaterialTheme.typography.bodyMedium.copy(
+                            fontSize = current.sizeSp.sp,
+                            lineHeight = (current.sizeSp + 6).sp,
+                            fontFamily = current.fontFamily
+                        ),
+                        color = MuseColors.TextPrimary
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
         }
     }
 }

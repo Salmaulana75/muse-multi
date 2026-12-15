@@ -14,6 +14,7 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
+import android.webkit.WebResourceError
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -41,6 +42,10 @@ class MuseWebViewManager {
     private val incomingMessageCallbacks = mutableMapOf<String, (String) -> Unit>()
     private val approvalsCallbacks = mutableMapOf<String, (Int) -> Unit>()
     private val scheduledTasksCallbacks = mutableMapOf<String, (List<String>) -> Unit>()
+    // Pemulihan halaman blank/gagal muat: hitung percobaan per akun agar
+    // tidak reload tanpa henti, dan catat waktu reload terakhir untuk cooldown.
+    private val loadRetryCounts = mutableMapOf<String, Int>()
+    private val lastBlankReloadAt = mutableMapOf<String, Long>()
 
     fun setAccountEventCallbacks(
         accountId: String,
@@ -129,6 +134,9 @@ class MuseWebViewManager {
                     existing.loadUrl(getSavedOrDefaultUrl(context, account))
                 } else if (!forBackground) {
                     existing.evaluateJavascript("window.__museSyncUsageNow && window.__museSyncUsageNow(false)", null)
+                    // Profil dibuka lagi: pastikan halamannya tidak blank
+                    // (renderer mati diam-diam / SPA gagal render saat di latar).
+                    scheduleBlankCheck(context, account, existing)
                 }
             }
             return existing
@@ -149,9 +157,13 @@ class MuseWebViewManager {
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
             setBackgroundColor(0xFF060A07.toInt())
-            // Hardware layer + no scrollbar/overscroll glow: cheaper scrolling
-            // frames. Profile isolation and cookies are untouched.
-            setLayerType(View.LAYER_TYPE_HARDWARE, null)
+            // No explicit hardware layer: WebView already renders through the
+            // window's hardware acceleration, and forcing LAYER_TYPE_HARDWARE
+            // can leave a black/blank surface on some GPUs, especially after
+            // the view is reparented between the background host and the
+            // foreground. Scrollbar/overscroll stay off for cheaper frames.
+            // Profile isolation and cookies are untouched.
+            setLayerType(View.LAYER_TYPE_NONE, null)
             isVerticalScrollBarEnabled = false
             isHorizontalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
@@ -205,17 +217,34 @@ class MuseWebViewManager {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     if (view != null && url?.contains("muse.ai", ignoreCase = true) == true) {
+                        loadRetryCounts.remove(account.id)
                         saveLastMuseUrl(context, account.id, url)
                         view.evaluateJavascript(USAGE_OBSERVER_JS, null)
                     }
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    // Hanya kegagalan frame utama yang bikin layar blank;
+                    // error sub-resource (gambar/script) diabaikan.
+                    if (view == null || request?.isForMainFrame != true) return
+                    scheduleLoadRetry(context, account, view)
                 }
 
                 override fun onRenderProcessGone(
                     view: WebView?,
                     detail: RenderProcessGoneDetail?
                 ): Boolean {
+                    // Ambil callback DULU: destroyWebView menghapus semua
+                    // callback akun ini, jadi memanggilnya sesudah destroy
+                    // selalu null dan layar blank tidak pernah dibuat ulang.
+                    val callback = rendererGoneCallbacks[account.id]
                     destroyWebView(account.id, clearCache = false)
-                    rendererGoneCallbacks[account.id]?.invoke()
+                    callback?.invoke()
                     return true
                 }
             }
@@ -323,6 +352,73 @@ class MuseWebViewManager {
         }.onFailure {
             Toast.makeText(context, "Gagal memulai unduhan", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /**
+     * Muat ulang WebView profil dari tombol refresh. Mengembalikan false
+     * bila WebView-nya sudah tidak ada (mis. renderer mati) agar pemanggil
+     * membuat ulang tampilannya. Cookie/sesi tidak disentuh.
+     */
+    fun refreshAccountWebView(context: Context, account: MuseAccount): Boolean {
+        val webView = cachedWebViews[account.id] ?: return false
+        loadRetryCounts.remove(account.id)
+        webView.post {
+            webView.resumeTimers()
+            webView.onResume()
+            val url = webView.url
+            if (url.isNullOrBlank() || url == "about:blank") {
+                webView.loadUrl(getSavedOrDefaultUrl(context, account))
+            } else {
+                webView.reload()
+            }
+            nudgeWebViewPaint(webView)
+        }
+        return true
+    }
+
+    /** Coba muat lagi halaman yang gagal, maks 3x dengan jeda bertahap. */
+    private fun scheduleLoadRetry(context: Context, account: MuseAccount, webView: WebView) {
+        val attempt = (loadRetryCounts[account.id] ?: 0) + 1
+        if (attempt > MAX_LOAD_RETRIES) return
+        loadRetryCounts[account.id] = attempt
+        mainHandler.postDelayed({
+            // Hanya bila instance yang sama masih terdaftar untuk akun ini.
+            if (cachedWebViews[account.id] !== webView) return@postDelayed
+            runCatching {
+                webView.resumeTimers()
+                webView.onResume()
+                webView.loadUrl(getSavedOrDefaultUrl(context, account))
+            }
+        }, LOAD_RETRY_DELAY_MS * attempt)
+    }
+
+    /**
+     * Setelah profil dibuka lagi, periksa isi DOM-nya. Bila benar-benar
+     * kosong (blank hitam padahal URL ada), muat ulang sekali dengan
+     * cooldown agar tidak berputar. Halaman yang sedang loading diberi
+     * waktu dulu sebelum diperiksa.
+     */
+    private fun scheduleBlankCheck(context: Context, account: MuseAccount, webView: WebView) {
+        mainHandler.postDelayed({
+            if (cachedWebViews[account.id] !== webView) return@postDelayed
+            if (webView.url.isNullOrBlank() || webView.url == "about:blank") return@postDelayed
+            webView.evaluateJavascript(
+                "(function(){try{var b=document.body;if(!b)return 0;" +
+                    "return (b.children?b.children.length:0)+((b.innerText||'').trim().length>0?1:0);}catch(e){return -1;}})()"
+            ) { result ->
+                val contentScore = result?.trim()?.toIntOrNull() ?: -1
+                if (contentScore != 0) return@evaluateJavascript
+                val now = System.currentTimeMillis()
+                val last = lastBlankReloadAt[account.id] ?: 0L
+                if (now - last < BLANK_RELOAD_COOLDOWN_MS) return@evaluateJavascript
+                lastBlankReloadAt[account.id] = now
+                runCatching {
+                    webView.resumeTimers()
+                    webView.onResume()
+                    webView.loadUrl(getSavedOrDefaultUrl(context, account))
+                }
+            }
+        }, BLANK_CHECK_DELAY_MS)
     }
 
     fun pauseOtherWebViews(exceptId: String? = null) {
@@ -454,6 +550,7 @@ class MuseWebViewManager {
     }
 
     fun destroyWebView(profileId: String, clearCache: Boolean = true) {
+        loadRetryCounts.remove(profileId)
         progressCallbacks.remove(profileId)
         usageCallbacks.remove(profileId)
         syncFailedCallbacks.remove(profileId)
@@ -618,6 +715,10 @@ class MuseWebViewManager {
     companion object {
         private const val MAX_WARM_WEBVIEWS = 6
         private const val PREFS_LAST_URLS = "muse_last_urls"
+        private const val MAX_LOAD_RETRIES = 3
+        private const val LOAD_RETRY_DELAY_MS = 1_500L
+        private const val BLANK_CHECK_DELAY_MS = 2_500L
+        private const val BLANK_RELOAD_COOLDOWN_MS = 15_000L
 
         fun resolveInitialUrl(context: Context, account: MuseAccount): String {
             val saved = context.applicationContext

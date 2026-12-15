@@ -65,6 +65,7 @@ fun WebViewWorkspaceScreen(
     onSwitchAccount: (MuseAccount) -> Unit,
     onSyncUsage: (WebView) -> Unit,
     onWebAction: (String) -> Unit,
+    onRefreshWebView: () -> Boolean = { false },
     onWebViewDetached: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
@@ -77,6 +78,7 @@ fun WebViewWorkspaceScreen(
     val latestOnSwitchAccount by rememberUpdatedState(onSwitchAccount)
     val latestOnSyncUsage by rememberUpdatedState(onSyncUsage)
     val latestOnWebAction by rememberUpdatedState(onWebAction)
+    val latestOnRefreshWebView by rememberUpdatedState(onRefreshWebView)
     val latestOnWebViewDetached by rememberUpdatedState(onWebViewDetached)
     val otherUnreadCount = remember(allAccounts, activeAccount.id) {
         allAccounts.filter { it.id != activeAccount.id }.sumOf { it.unreadCount }
@@ -275,9 +277,14 @@ fun WebViewWorkspaceScreen(
                 )
             }
 
-            // Reload button
+            // Reload button: lewat manager agar halaman blank/renderer mati
+            // ikut pulih, bukan reload() kosong pada WebView yang sudah mati.
             IconButton(
-                onClick = { currentWebView?.reload() },
+                onClick = {
+                    if (!latestOnRefreshWebView()) {
+                        currentWebView?.reload()
+                    }
+                },
                 modifier = Modifier.size(40.dp)
             ) {
                 Icon(

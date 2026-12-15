@@ -392,6 +392,15 @@ class MainActivity : ComponentActivity() {
                         onWebAction = { testId ->
                             webViewManager.triggerWebAction(activeAccount.id, testId)
                         },
+                        onRefreshWebView = {
+                            val handled = webViewManager.refreshAccountWebView(this@MainActivity, activeAccount)
+                            if (!handled) {
+                                // WebView sudah tidak ada (renderer mati):
+                                // buat ulang tampilannya dari awal.
+                                webViewRenderEpoch++
+                            }
+                            true
+                        },
                         onWebViewDetached = { detachedAccountId ->
                             if (backgroundMonitorEnabled) {
                                 webViewManager.attachToBackgroundHost(detachedAccountId, backgroundWebViewHost)

@@ -516,6 +516,7 @@ internal class SpaceWebViewBridge(
                     appendLine("Mandor/koordinator grup ini adalah ${mandorMember.account.label} (@${mandorMember.mention}). Ikuti arahannya bila relevan dengan pesan pengguna, dan laporkan hasilmu dengan ringkas.")
                 }
             }
+            appendLine("ATURAN MENYAUT: Bila pengguna memanggil atau men-tag kamu (@${member.mention}) di ruang grup ini, langsung balas saat itu juga — jangan menunda, jangan diam, dan jangan menunggu dipanggil dua kali. Prioritaskan pesan grup ini di atas obrolan lain yang tidak mendesak. Bila tugasnya butuh waktu, kirim balasan singkat dulu bahwa kamu menerima dan sedang mengerjakannya, lalu kerjakan sampai tuntas dan laporkan hasilnya dengan detail; balasan singkat itu bukan pengganti hasil pengerjaan.")
             if (tasks.isNotEmpty()) {
                 appendLine("Daftar tugas terdeteksi di akunmu: ${tasks.joinToString("; ")}")
             }

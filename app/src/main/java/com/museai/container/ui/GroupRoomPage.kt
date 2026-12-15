@@ -168,7 +168,7 @@ internal fun GroupRoomPage(
                 .fillMaxWidth()
                 .background(MuseColors.HeaderBg)
                 .statusBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+                .padding(horizontal = 16.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -178,7 +178,9 @@ internal fun GroupRoomPage(
             ) {
                 Text(
                     text = "Buruh Harian Lepas",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 23.sp),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontSize = 20.sp),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     color = MuseColors.HeaderText
                 )
                 Row(
@@ -212,7 +214,7 @@ internal fun GroupRoomPage(
                     color = MuseColors.SurfaceWhite,
                     border = BorderStroke(1.dp, MuseColors.BorderSubtle)
                 ) {
-                    Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                    Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
                         Icon(
                             imageVector = Icons.Rounded.Tune,
                             contentDescription = "Pengaturan Cloudflare Space",
@@ -229,7 +231,7 @@ internal fun GroupRoomPage(
                         color = MuseColors.SurfaceWhite,
                         border = BorderStroke(1.dp, MuseColors.BorderSubtle)
                     ) {
-                        Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.Refresh,
                                 contentDescription = "Muat ulang Space",
@@ -247,7 +249,7 @@ internal fun GroupRoomPage(
                         color = MuseColors.SurfaceWhite,
                         border = BorderStroke(1.dp, MuseColors.BorderSubtle)
                     ) {
-                        Box(modifier = Modifier.size(38.dp), contentAlignment = Alignment.Center) {
+                        Box(modifier = Modifier.size(34.dp), contentAlignment = Alignment.Center) {
                             Icon(
                                 imageVector = Icons.Rounded.DeleteSweep,
                                 contentDescription = "Bersihkan pesan room",
@@ -1502,23 +1504,26 @@ private fun SelectedRecipientChip(
 @Composable
 private fun MandorSelector(room: GroupRoom) {
     if (room.members.isEmpty()) return
-    Column(
+    Row(
         modifier = Modifier
             .fillMaxWidth()
             .background(MuseColors.CanvasBg)
-            .padding(horizontal = 18.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
+            .padding(horizontal = 14.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text(
-            text = "Mandor grup" + (room.mandorMember()?.let { ": ${it.account.label}" } ?: " (belum dipilih)"),
-            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-            color = MuseColors.AccentText
+            text = "Mandor:",
+            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+            color = MuseColors.AccentText,
+            maxLines = 1
         )
         Row(
             modifier = Modifier
-                .fillMaxWidth()
+                .weight(1f)
                 .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
             room.members.forEach { member ->
                 Surface(
@@ -1531,13 +1536,13 @@ private fun MandorSelector(room: GroupRoom) {
                     )
                 ) {
                     Row(
-                        modifier = Modifier.padding(start = 5.dp, end = 10.dp, top = 5.dp, bottom = 5.dp),
+                        modifier = Modifier.padding(start = 4.dp, end = 9.dp, top = 3.dp, bottom = 3.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
                     ) {
-                        AccountAvatar(account = member.account, size = 22.dp, showLiveDot = member.hasSavedCookie)
+                        AccountAvatar(account = member.account, size = 18.dp, showLiveDot = member.hasSavedCookie)
                         Text(
-                            text = if (member.isMandor) "Mandor ${member.account.label}" else member.account.label,
+                            text = if (member.isMandor) "\u2713 ${member.account.label}" else member.account.label,
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = if (member.isMandor) Color.White else MuseColors.TextPrimary,
                             maxLines = 1
@@ -1546,10 +1551,5 @@ private fun MandorSelector(room: GroupRoom) {
                 }
             }
         }
-        Text(
-            text = "Ketuk nama untuk menandai mandor/koordinator; ketuk lagi untuk melepas. Arahan mandor diteruskan ke anggota grup, persetujuan tindakan tetap manual.",
-            style = MaterialTheme.typography.bodySmall,
-            color = MuseColors.TextSecondary
-        )
     }
 }

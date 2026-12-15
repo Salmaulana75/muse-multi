@@ -1300,14 +1300,14 @@ private object VoiceNotePlayer {
                     isLoading = false
                     try {
                         prepared.start()
-                        isPlaying = true
+                        this@VoiceNotePlayer.isPlaying = true
                     } catch (_: Exception) {
                         fail(key)
                     }
                 }
                 setOnCompletionListener {
                     if (activeKey != key) return@setOnCompletionListener
-                    isPlaying = false
+                    this@VoiceNotePlayer.isPlaying = false
                     positionMs = 0
                     try {
                         it.seekTo(0)

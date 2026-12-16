@@ -451,8 +451,8 @@ private fun DownloadRow(item: TrackedDownload) {
         }
         Text(
             text = buildString {
-                append(formatBytes(item.downloadedBytes))
-                if (item.totalBytes > 0) append(" / " + formatBytes(item.totalBytes))
+                append(formatDownloadBytes(item.downloadedBytes))
+                if (item.totalBytes > 0) append(" / " + formatDownloadBytes(item.totalBytes))
                 item.detail?.let { append(" • $it") }
             },
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
@@ -463,7 +463,7 @@ private fun DownloadRow(item: TrackedDownload) {
     }
 }
 
-private fun formatBytes(bytes: Long): String = when {
+private fun formatDownloadBytes(bytes: Long): String = when {
     bytes >= 1024L * 1024 * 1024 ->
         String.format("%.1f GB", bytes / (1024.0 * 1024 * 1024))
     bytes >= 1024L * 1024 -> String.format("%.1f MB", bytes / (1024.0 * 1024))

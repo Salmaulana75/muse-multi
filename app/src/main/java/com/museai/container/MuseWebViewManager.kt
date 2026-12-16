@@ -399,7 +399,7 @@ class MuseWebViewManager {
         if (contentLength > MAX_BLOB_DOWNLOAD_BYTES) {
             Toast.makeText(
                 context,
-                "Unduhan terlalu besar (maks ${MAX_BLOB_DOWNLOAD_BYTES / (1024 * 1024)} MB).",
+                "Unduhan terlalu besar (maks 1 GB).",
                 Toast.LENGTH_LONG
             ).show()
             return
@@ -491,7 +491,7 @@ class MuseWebViewManager {
         if (sizeBytes < 0 || sizeBytes > MAX_BLOB_DOWNLOAD_BYTES) {
             showToast(
                 appContext,
-                "Unduhan terlalu besar (maks ${MAX_BLOB_DOWNLOAD_BYTES / (1024 * 1024)} MB).",
+                "Unduhan terlalu besar (maks 1 GB).",
                 long = true
             )
             return false
@@ -1195,10 +1195,10 @@ class MuseWebViewManager {
         private const val LOAD_RETRY_DELAY_MS = 1_500L
         private const val BLANK_CHECK_DELAY_MS = 2_500L
         private const val BLANK_RELOAD_COOLDOWN_MS = 15_000L
-        private const val MAX_BLOB_DOWNLOAD_BYTES = 50L * 1024L * 1024L
+        private const val MAX_BLOB_DOWNLOAD_BYTES = 1024L * 1024L * 1024L
         private const val MAX_BLOB_CHUNK_BASE64_CHARS = 1024 * 1024
         private const val BLOB_PENDING_TIMEOUT_MS = 2 * 60 * 1000L
-        private const val BLOB_ACTIVE_TIMEOUT_MS = 5 * 60 * 1000L
+        private const val BLOB_ACTIVE_TIMEOUT_MS = 30 * 60 * 1000L
 
         fun resolveInitialUrl(context: Context, account: MuseAccount): String {
             val saved = context.applicationContext

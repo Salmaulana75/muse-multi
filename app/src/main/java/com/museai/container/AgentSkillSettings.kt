@@ -71,14 +71,25 @@ internal fun agentSkillRequestPrompt(label: String): String = buildString {
 }
 
 /**
- * Parse balasan agen menjadi daftar skill. Baris yang diterima: diawali
- * "- ", "* ", "• ", atau nomor ("1. " / "1) "). Penanda markdown tebal
- * dibersihkan. Baris lain (pembuka/penutup) diabaikan.
+ * Parse balasan agen menjadi daftar skill.
+ *
+ * Penting: balasan ditangkap dari DOM muse.ai (innerText), dan daftar
+ * markdown yang sudah dirender kehilangan penanda "- "-nya — innerText
+ * elemen <li> tidak menyertakan bullet. Jadi selain baris berbullet
+ * ("- ", "* ", bullet unicode lain, atau nomor "1. " / "1) "), baris
+ * tanpa bullet berbentuk "Nama: keterangan" juga diterima. Penanda
+ * markdown tebal dibersihkan. Baris lain (pembuka/penutup) diabaikan.
  */
 internal fun parseAgentSkillReply(reply: String): List<String> {
-    val bullet = Regex("""^\s*(?:[-*•]|\d{1,2}[.)])\s+(.*)$""")
+    val bullet = Regex("""^\s*(?:[-*+•·▪▫◦●○■□✓✔→»>–—]|\d{1,2}[.)])\s+(.*)$""")
+    // "Nama skill: keterangan" — nama pendek tanpa titik dua di dalamnya.
+    val named = Regex("""^([^:]{2,60}):\s+(\S.*)$""")
     return reply.lines()
-        .mapNotNull { line -> bullet.find(line)?.groupValues?.getOrNull(1) }
+        .mapNotNull { line ->
+            val trimmed = line.trim()
+            bullet.find(trimmed)?.groupValues?.getOrNull(1)
+                ?: trimmed.takeIf { named.matches(it) }
+        }
         .map { item ->
             item.replace("**", "")
                 .replace("__", "")
@@ -87,6 +98,7 @@ internal fun parseAgentSkillReply(reply: String): List<String> {
                 .trim()
         }
         .filter { it.length in 2..160 }
+        .filterNot { it.contains("DAFTAR SKILL AGEN") }
         .distinctBy { it.lowercase() }
         .take(MAX_AGENT_SKILLS)
 }

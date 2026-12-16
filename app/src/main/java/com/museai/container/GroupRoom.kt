@@ -678,7 +678,7 @@ internal class GroupRoom(
                     )
                 }
                 val result = mutex.withLock {
-                    bridge.dispatchDirectPrompt(
+                    val dispatched = bridge.dispatchDirectPrompt(
                         account = account,
                         prompt = agentSkillRequestPrompt(account.label),
                         marker = "DAFTAR SKILL AGEN",
@@ -688,14 +688,37 @@ internal class GroupRoom(
                             }
                         }
                     )
+                    // Bila balasan pertama tidak terbaca sebagai daftar,
+                    // ambil ulang teks balasan terakhir sekali lagi sebelum
+                    // menyerah — teks di DOM bisa baru lengkap sesaat
+                    // setelah jendela stabil berakhir. Masih di dalam mutex
+                    // akun yang sama agar tidak tabrakan giliran grup.
+                    val firstReply = dispatched.getOrNull()
+                    if (firstReply != null && parseAgentSkillReply(firstReply).isEmpty()) {
+                        val recaptured = bridge.captureLastAssistantReply(account)
+                        if (!recaptured.isNullOrBlank() &&
+                            parseAgentSkillReply(recaptured).isNotEmpty()
+                        ) {
+                            Result.success(recaptured)
+                        } else if (!recaptured.isNullOrBlank() && recaptured.length > firstReply.length) {
+                            Result.success(recaptured)
+                        } else {
+                            dispatched
+                        }
+                    } else {
+                        dispatched
+                    }
                 }
                 withContext(Dispatchers.Main) {
                     result.onSuccess { reply ->
                         val skills = parseAgentSkillReply(reply)
                         if (skills.isEmpty()) {
+                            val snippet = reply.replace(Regex("\\s+"), " ")
+                                .trim().take(120)
                             setSkillRequestStatus(
                                 account.id,
-                                "Balasan ${account.label} tidak terbaca sebagai daftar skill. Coba minta lagi."
+                                "Balasan ${account.label} tidak terbaca sebagai daftar skill. " +
+                                    "Awal balasan tertangkap: \"$snippet\" Coba minta lagi."
                             )
                         } else {
                             saveAgentSkills(context, account.id, skills)

@@ -94,13 +94,48 @@ internal class SpaceWebViewBridge(
         prompt: String,
         marker: String,
         onProgress: (String) -> Unit
-    ): Result<String> = dispatchPreparedPrompt(account, prompt, marker, onProgress)
+    ): Result<String> = dispatchPreparedPrompt(
+        account = account,
+        prompt = prompt,
+        marker = marker,
+        onProgress = onProgress,
+        // Permintaan langsung (mis. daftar skill) menunggu balasan stabil
+        // lebih lama daripada giliran grup agar daftar panjang yang masih
+        // streaming tidak tertangkap terpotong.
+        stableWindowMs = 6_000L,
+        stableWindowNoGeneratingMs = 10_000L
+    )
+
+    /**
+     * Ambil ulang teks balasan asisten terakhir di halaman akun ini.
+     * Dipakai pemanggil bila balasan pertama gagal diparse: teks di DOM
+     * mungkin baru lengkap sesaat setelah jendela stabil berakhir.
+     */
+    suspend fun captureLastAssistantReply(account: MuseAccount): String? {
+        val webView = withContext(Dispatchers.Main) {
+            prepareAccountWebView(account)
+        } ?: return null
+        pokeWebView(webView)
+        delay(1_500L)
+        val state = evalJson(webView, CAPTURE_LAST_ASSISTANT_JS) ?: return null
+        if (state.optBoolean("isGenerating", false)) {
+            // Masih streaming: tunggu sebentar lalu ambil sekali lagi.
+            delay(3_000L)
+            val retry = evalJson(webView, CAPTURE_LAST_ASSISTANT_JS) ?: return null
+            return retry.optString("lastAssistantText", "").trim()
+                .takeIf { it.length >= 2 }?.let { cleanReplyText(it) }
+        }
+        return state.optString("lastAssistantText", "").trim()
+            .takeIf { it.length >= 2 }?.let { cleanReplyText(it) }
+    }
 
     private suspend fun dispatchPreparedPrompt(
         account: MuseAccount,
         prompt: String,
         marker: String,
-        onProgress: (String) -> Unit
+        onProgress: (String) -> Unit,
+        stableWindowMs: Long = 2_500L,
+        stableWindowNoGeneratingMs: Long = 5_000L
     ): Result<String> {
         onProgress("Membangunkan ${account.label}...")
 
@@ -163,6 +198,8 @@ internal class SpaceWebViewBridge(
             baselineAssistantCount = baselineAssistantCount,
             baselineLastAssistantText = baselineLastAssistantText,
             userMessageMarker = marker,
+            stableWindowMs = stableWindowMs,
+            stableWindowNoGeneratingMs = stableWindowNoGeneratingMs,
             onStillThinking = { sec ->
                 if (sec >= 8) {
                     onProgress("${account.label} memproses (${sec}d)...")
@@ -359,6 +396,8 @@ internal class SpaceWebViewBridge(
         baselineAssistantCount: Int,
         baselineLastAssistantText: String,
         userMessageMarker: String,
+        stableWindowMs: Long = 2_500L,
+        stableWindowNoGeneratingMs: Long = 5_000L,
         onStillThinking: (Int) -> Unit
     ): String? {
         val pollJs = buildPollReplyJs(
@@ -405,7 +444,8 @@ internal class SpaceWebViewBridge(
                     // Never publish an intermediate answer while Muse is still running tools or a task.
                     // If we actually observed generation stop, a shorter stability window is safe;
                     // if generation was never detected, keep a longer guard against missed detection.
-                    val requiredStableMs = if (sawGenerating) 2_500L else 5_000L
+                    val requiredStableMs =
+                        if (sawGenerating) stableWindowMs else stableWindowNoGeneratingMs
                     if (!isGenerating && stableForMs >= requiredStableMs) {
                         return lastCandidate
                     }
@@ -806,6 +846,18 @@ internal class SpaceWebViewBridge(
               return JSON.stringify({
                 userCount: users.length,
                 assistantCount: assistants.length,
+                lastAssistantText: lastAssistant
+              });
+            })();
+        """.trimIndent()
+
+        private val CAPTURE_LAST_ASSISTANT_JS = """
+            (function() {
+              $QUERY_ASSISTANT_FN
+              var assistants = queryAssistantNodes();
+              var lastAssistant = assistants.length > 0 ? cleanText(assistants[assistants.length - 1]) : '';
+              return JSON.stringify({
+                isGenerating: isGeneratingNow(),
                 lastAssistantText: lastAssistant
               });
             })();

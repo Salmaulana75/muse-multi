@@ -47,6 +47,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.museai.container.AppUpdateInfo
+import com.museai.container.BuildConfig
 import com.museai.container.R
 
 @Composable
@@ -135,7 +136,8 @@ fun SettingsPage(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = "Muse Multi v$installedVersion",
+                                    text = "Muse Multi v$installedVersion " +
+                                        "(build ${BuildConfig.VERSION_CODE})",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MuseColors.TextPrimary
                                 )

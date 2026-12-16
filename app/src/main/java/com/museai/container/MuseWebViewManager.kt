@@ -574,11 +574,60 @@ class MuseWebViewManager {
             }
 
             val manager = context.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
-            manager.enqueue(request)
+            val systemId = manager.enqueue(request)
+            val trackId = "http-$systemId"
+            DownloadTracker.start(trackId, fileName, contentLength)
+            pollSystemDownload(context.applicationContext, manager, systemId, trackId)
             Toast.makeText(context, "Mengunduh $fileName", Toast.LENGTH_SHORT).show()
         }.onFailure {
             Toast.makeText(context, "Gagal memulai unduhan", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /** Query progres DownloadManager berkala untuk bar unduhan di aplikasi. */
+    private fun pollSystemDownload(
+        appContext: Context,
+        manager: DownloadManager,
+        systemId: Long,
+        trackId: String
+    ) {
+        mainHandler.postDelayed({
+            val done = runCatching {
+                manager.query(DownloadManager.Query().setFilterById(systemId))?.use { cursor ->
+                    if (!cursor.moveToFirst()) {
+                        DownloadTracker.fail(trackId, "unduhan tidak ditemukan")
+                        return@use true
+                    }
+                    val status = cursor.getInt(
+                        cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS)
+                    )
+                    val downloaded = cursor.getLong(
+                        cursor.getColumnIndexOrThrow(
+                            DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR
+                        )
+                    )
+                    val total = cursor.getLong(
+                        cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                    )
+                    when (status) {
+                        DownloadManager.STATUS_SUCCESSFUL -> {
+                            DownloadTracker.progress(trackId, downloaded, total)
+                            DownloadTracker.finish(trackId, "folder Download")
+                            true
+                        }
+                        DownloadManager.STATUS_FAILED -> {
+                            DownloadTracker.fail(trackId, "gagal di pengelola unduhan")
+                            true
+                        }
+                        else -> {
+                            DownloadTracker.progress(trackId, downloaded, total)
+                            false
+                        }
+                    }
+                } ?: true
+            }.getOrDefault(true)
+            if (!done) pollSystemDownload(appContext, manager, systemId, trackId)
+        }, 500L)
     }
 
     /**
@@ -592,6 +641,11 @@ class MuseWebViewManager {
         mimeType: String
     ) {
         val appContext = context.applicationContext
+        val trackId = "data-" + UUID.randomUUID().toString()
+        DownloadTracker.start(
+            trackId,
+            fileNameFromContentDisposition(contentDisposition) ?: "unduhan"
+        )
         Thread {
             runCatching {
                 val comma = url.indexOf(',')
@@ -617,9 +671,16 @@ class MuseWebViewManager {
                     null,
                     dataMime
                 )
+                DownloadTracker.start(trackId, fileName, bytes.size.toLong())
                 val destination = openDownloadDestination(appContext, fileName, dataMime)
                 try {
-                    destination.stream.write(bytes)
+                    var written = 0
+                    while (written < bytes.size) {
+                        val n = minOf(256 * 1024, bytes.size - written)
+                        destination.stream.write(bytes, written, n)
+                        written += n
+                        DownloadTracker.progress(trackId, written.toLong(), bytes.size.toLong())
+                    }
                     destination.stream.flush()
                     destination.stream.close()
                     publishDownloadDestination(appContext, destination)
@@ -633,12 +694,14 @@ class MuseWebViewManager {
                     destination.file?.let { runCatching { it.delete() } }
                     throw e
                 }
+                DownloadTracker.finish(trackId, destination.label)
                 showToast(
                     appContext,
                     "Unduhan selesai: $fileName (${destination.label})",
                     long = true
                 )
             }.onFailure { error ->
+                DownloadTracker.fail(trackId, error.message)
                 val message = if (error.message == "terlalu besar") {
                     "Unduhan terlalu besar (maks 1 GB)."
                 } else {
@@ -675,6 +738,12 @@ class MuseWebViewManager {
             return
         }
         val downloadId = UUID.randomUUID().toString()
+        DownloadTracker.start(
+            downloadId,
+            fileNameFromContentDisposition(contentDisposition)
+                ?: URLUtil.guessFileName(url, contentDisposition, mimeType),
+            contentLength
+        )
         pendingBlobDownloads[downloadId] = PendingBlobDownload(
             accountId = profileId,
             suggestedName = fileNameFromContentDisposition(contentDisposition)
@@ -688,6 +757,7 @@ class MuseWebViewManager {
             // beri tahu pengguna dan tutup popup sumbernya.
             val expired = pendingBlobDownloads.remove(downloadId)
             if (expired != null) {
+                DownloadTracker.fail(downloadId, "waktu habis")
                 expired.sourcePopup?.let { closePopup(it) }
                 showToast(
                     context.applicationContext,
@@ -810,9 +880,11 @@ class MuseWebViewManager {
             sourcePopup = pending.sourcePopup
         )
         activeBlobDownloads[downloadId] = session
+        DownloadTracker.start(downloadId, fileName, sizeBytes)
         mainHandler.postDelayed({
             val stale = activeBlobDownloads.remove(downloadId)
             if (stale != null) {
+                DownloadTracker.fail(downloadId, "waktu habis")
                 abortBlobDownload(appContext, stale)
                 showToast(appContext, "Unduhan ${stale.fileName} gagal (waktu habis)", long = true)
             }
@@ -848,6 +920,9 @@ class MuseWebViewManager {
             runCatching {
                 session.destination.stream.write(decoded)
                 session.bytesWritten += decoded.size
+                DownloadTracker.progress(
+                    downloadId, session.bytesWritten, session.expectedBytes
+                )
                 true
             }.getOrElse {
                 failBlobDownload(appContext, downloadId, session, "gagal menulis file")
@@ -868,6 +943,7 @@ class MuseWebViewManager {
         }
         synchronized(session) {
             if (session.expectedBytes > 0 && session.bytesWritten != session.expectedBytes) {
+                DownloadTracker.fail(downloadId, "tidak lengkap")
                 abortBlobDownload(appContext, session)
                 showToast(appContext, "Unduhan ${session.fileName} gagal (tidak lengkap)", long = true)
                 return
@@ -879,6 +955,7 @@ class MuseWebViewManager {
                 true
             }.getOrDefault(false)
             if (published) {
+                DownloadTracker.finish(downloadId, session.destination.label)
                 session.sourcePopup?.let { closePopup(it) }
                 showToast(
                     appContext,
@@ -886,6 +963,7 @@ class MuseWebViewManager {
                     long = true
                 )
             } else {
+                DownloadTracker.fail(downloadId, "gagal disimpan")
                 abortBlobDownload(appContext, session)
                 showToast(appContext, "Unduhan ${session.fileName} gagal disimpan", long = true)
             }
@@ -910,6 +988,7 @@ class MuseWebViewManager {
         }
         if (session != null) abortBlobDownload(appContext, session)
         if (pending != null || session != null) {
+            DownloadTracker.fail(downloadId)
             showToast(appContext, "Unduhan gagal, coba lagi dari halamannya", long = true)
         }
     }
@@ -921,6 +1000,7 @@ class MuseWebViewManager {
         reason: String
     ) {
         activeBlobDownloads.remove(downloadId)
+        DownloadTracker.fail(downloadId, reason)
         abortBlobDownload(appContext, session)
         showToast(appContext, "Unduhan ${session.fileName} gagal ($reason)", long = true)
     }

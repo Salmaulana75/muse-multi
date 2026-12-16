@@ -38,6 +38,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -54,7 +55,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.museai.container.DownloadStatus
+import com.museai.container.DownloadTracker
 import com.museai.container.MuseWebViewManager
+import com.museai.container.TrackedDownload
 import java.net.URLEncoder
 
 /**
@@ -261,6 +265,8 @@ fun LightBrowserPage(
             }
         }
 
+        DownloadsPanel()
+
         if (progress in 1..99) {
             LinearProgressIndicator(
                 progress = { progress / 100f },
@@ -370,4 +376,97 @@ internal fun normalizeLightBrowserAddress(raw: String): String? {
     } else {
         "https://duckduckgo.com/?q=" + URLEncoder.encode(input, "UTF-8")
     }
+}
+
+
+@Composable
+private fun DownloadsPanel() {
+    val downloads by DownloadTracker.downloads.collectAsState()
+    if (downloads.isEmpty()) return
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MuseColors.SurfaceWhite)
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "Unduhan",
+                style = MaterialTheme.typography.titleSmall,
+                color = MuseColors.TextPrimary,
+                modifier = Modifier.weight(1f)
+            )
+            TextButton(onClick = { DownloadTracker.clearFinished() }) {
+                Text("Bersihkan selesai")
+            }
+        }
+        downloads.take(5).forEach { item -> DownloadRow(item) }
+    }
+}
+
+@Composable
+private fun DownloadRow(item: TrackedDownload) {
+    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+        Row(modifier = Modifier.fillMaxWidth()) {
+            Text(
+                text = item.fileName,
+                style = MaterialTheme.typography.bodySmall,
+                color = MuseColors.TextPrimary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Text(
+                text = when (item.status) {
+                    DownloadStatus.SELESAI -> "Selesai"
+                    DownloadStatus.GAGAL -> "Gagal"
+                    else -> item.percent?.let { "$it%" } ?: "Mengunduh…"
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MuseColors.TextSecondary
+            )
+        }
+        val pct = item.percent
+        if (item.status == DownloadStatus.MENGUNDUH ||
+            item.status == DownloadStatus.MENUNGGU
+        ) {
+            if (pct != null) {
+                LinearProgressIndicator(
+                    progress = { pct / 100f },
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MuseColors.Accent,
+                    trackColor = MuseColors.SurfaceMuted
+                )
+            } else {
+                LinearProgressIndicator(
+                    modifier = Modifier.fillMaxWidth(),
+                    color = MuseColors.Accent,
+                    trackColor = MuseColors.SurfaceMuted
+                )
+            }
+        }
+        Text(
+            text = buildString {
+                append(formatBytes(item.downloadedBytes))
+                if (item.totalBytes > 0) append(" / " + formatBytes(item.totalBytes))
+                item.detail?.let { append(" • $it") }
+            },
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+            color = MuseColors.TextSecondary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+private fun formatBytes(bytes: Long): String = when {
+    bytes >= 1024L * 1024 * 1024 ->
+        String.format("%.1f GB", bytes / (1024.0 * 1024 * 1024))
+    bytes >= 1024L * 1024 -> String.format("%.1f MB", bytes / (1024.0 * 1024))
+    bytes >= 1024L -> String.format("%.0f KB", bytes / 1024.0)
+    else -> "$bytes B"
 }

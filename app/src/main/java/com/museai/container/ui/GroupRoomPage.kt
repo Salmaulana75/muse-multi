@@ -12,6 +12,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -45,6 +47,7 @@ import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.Reply
 import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.AlternateEmail
+import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
@@ -56,6 +59,7 @@ import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.Replay
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Button
@@ -83,6 +87,7 @@ import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -102,6 +107,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -122,6 +128,8 @@ import java.util.Locale
 @Composable
 internal fun GroupRoomPage(
     room: GroupRoom,
+    accounts: List<MuseAccount>,
+    activeAccountId: String?,
     warmAccountIds: Set<String>,
     onOpenAccount: (MuseAccount) -> Unit,
     onWakeAccount: (MuseAccount) -> Unit,
@@ -177,8 +185,9 @@ internal fun GroupRoomPage(
         }
     }
 
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
     Column(
-        modifier = modifier
+        modifier = Modifier
             .fillMaxSize()
             .navigationBarsPadding()
             .imePadding()
@@ -836,6 +845,18 @@ internal fun GroupRoomPage(
         }
     }
 
+    // Bubble melayang pemindah akun: melayang di dalam aplikasi di atas
+    // area chat grup, bisa digeser dan snap ke tepi terdekat.
+    FloatingAccountBubble(
+        accounts = accounts,
+        activeAccountId = activeAccountId,
+        warmAccountIds = warmAccountIds,
+        containerWidthPx = constraints.maxWidth.toFloat(),
+        containerHeightPx = constraints.maxHeight.toFloat(),
+        onOpenAccount = onOpenAccount
+    )
+    }
+
     if (showFontSettings) {
         FontSettingsSheet(
             current = chatFontSettings,
@@ -879,6 +900,232 @@ internal fun GroupRoomPage(
                 }
             }
         )
+    }
+}
+
+/**
+ * Bubble melayang di dalam aplikasi (bukan overlay sistem) untuk pindah
+ * cepat ke chat akun Muse lain dari ruang grup. Bisa digeser ke mana pun
+ * di area chat, snap ke tepi terdekat setelah drag, dan posisinya diingat
+ * selama sesi. Area bawah (composer + tombol kirim) dijaga bebas: posisi
+ * vertikal bubble dibatasi di atas composer.
+ */
+@Composable
+private fun FloatingAccountBubble(
+    accounts: List<MuseAccount>,
+    activeAccountId: String?,
+    warmAccountIds: Set<String>,
+    containerWidthPx: Float,
+    containerHeightPx: Float,
+    onOpenAccount: (MuseAccount) -> Unit
+) {
+    if (accounts.isEmpty() || containerWidthPx <= 0f || containerHeightPx <= 0f) return
+
+    val density = LocalDensity.current
+    val haptic = LocalHapticFeedback.current
+    val scope = rememberCoroutineScope()
+    val bubbleSizePx = with(density) { 56.dp.toPx() }
+    val edgeMarginPx = with(density) { 12.dp.toPx() }
+    // Cadangan area bawah: composer + navigasi bawah, agar bubble tidak
+    // menutupi tombol kirim secara permanen.
+    val bottomReservePx = with(density) { 168.dp.toPx() }
+    val topReservePx = with(density) { 108.dp.toPx() }
+    val minX = edgeMarginPx
+    val maxX = (containerWidthPx - bubbleSizePx - edgeMarginPx).coerceAtLeast(minX)
+    val minY = topReservePx
+    val maxY = (containerHeightPx - bubbleSizePx - bottomReservePx).coerceAtLeast(minY)
+
+    var offsetX by rememberSaveable { mutableFloatStateOf(-1f) }
+    var offsetY by rememberSaveable { mutableFloatStateOf(-1f) }
+    var expanded by remember { mutableStateOf(false) }
+    var dragDistancePx by remember { mutableFloatStateOf(0f) }
+    var snapJob by remember { mutableStateOf<Job?>(null) }
+
+    // Posisi awal: tepi kanan, sekitar tengah area chat. Posisi tersimpan
+    // selalu dijaga di dalam batas layar saat ini.
+    val currentX = if (offsetX < 0f) maxX else offsetX.coerceIn(minX, maxX)
+    val currentY = if (offsetY < 0f) {
+        (minY + (maxY - minY) * 0.55f).coerceIn(minY, maxY)
+    } else {
+        offsetY.coerceIn(minY, maxY)
+    }
+    val activeAccount = accounts.firstOrNull { it.id == activeAccountId }
+
+    if (expanded) {
+        // Ketuk di luar panel untuk menutup pemilih akun.
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable { expanded = false }
+        )
+        val panelWidthPx = with(density) { 248.dp.toPx() }
+        val panelMaxHeightPx = with(density) { 340.dp.toPx() }
+        val panelX = if (currentX + bubbleSizePx / 2f < containerWidthPx / 2f) {
+            (currentX + bubbleSizePx + edgeMarginPx / 2f)
+                .coerceAtMost((containerWidthPx - panelWidthPx - edgeMarginPx).coerceAtLeast(edgeMarginPx))
+        } else {
+            (currentX - panelWidthPx - edgeMarginPx / 2f).coerceAtLeast(edgeMarginPx)
+        }
+        val panelY = currentY.coerceIn(
+            edgeMarginPx,
+            (containerHeightPx - panelMaxHeightPx - bottomReservePx).coerceAtLeast(edgeMarginPx)
+        )
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            color = MuseColors.SurfaceWhite,
+            border = BorderStroke(1.dp, MuseColors.BorderSubtle),
+            shadowElevation = 10.dp,
+            modifier = Modifier
+                .offset { IntOffset(panelX.toInt(), panelY.toInt()) }
+                .width(248.dp)
+        ) {
+            Column(modifier = Modifier.padding(vertical = 8.dp)) {
+                Text(
+                    text = "Pindah ke akun Muse",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MuseColors.TextPrimary,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                )
+                Column(
+                    modifier = Modifier
+                        .heightIn(max = 300.dp)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    accounts.forEach { account ->
+                        val isActive = account.id == activeAccountId
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    expanded = false
+                                    onOpenAccount(account)
+                                }
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            AccountAvatar(
+                                account = account,
+                                size = 38.dp,
+                                showLiveDot = account.id in warmAccountIds
+                            )
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = account.label,
+                                    style = MaterialTheme.typography.labelLarge.copy(
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MuseColors.TextPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = if (isActive) "Akun aktif terakhir" else "Ketuk untuk pindah",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                    color = MuseColors.TextSecondary,
+                                    maxLines = 1
+                                )
+                            }
+                            if (isActive) {
+                                Surface(shape = CircleShape, color = MuseColors.Accent) {
+                                    Box(
+                                        modifier = Modifier.size(22.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Check,
+                                            contentDescription = "Akun aktif",
+                                            tint = Color.White,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = MuseColors.Accent,
+        border = BorderStroke(2.dp, MuseColors.SurfaceWhite),
+        shadowElevation = 8.dp,
+        modifier = Modifier
+            .offset { IntOffset(currentX.toInt(), currentY.toInt()) }
+            .size(56.dp)
+            .pointerInput(minX, maxX, minY, maxY) {
+                detectDragGestures(
+                    onDragStart = {
+                        snapJob?.cancel()
+                        dragDistancePx = 0f
+                        // Baca dari state langsung (bukan currentX/currentY
+                        // hasil komposisi) agar tidak basi di pointerInput.
+                        offsetX = if (offsetX < 0f) maxX else offsetX.coerceIn(minX, maxX)
+                        offsetY = if (offsetY < 0f) {
+                            (minY + (maxY - minY) * 0.55f).coerceIn(minY, maxY)
+                        } else {
+                            offsetY.coerceIn(minY, maxY)
+                        }
+                    },
+                    onDragEnd = {
+                        if (dragDistancePx < with(density) { 10.dp.toPx() }) {
+                            // Ketukan: buka/tutup pemilih akun.
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                            expanded = !expanded
+                        } else {
+                            // Snap ke tepi kiri/kanan terdekat.
+                            val targetX = if (offsetX + bubbleSizePx / 2f < containerWidthPx / 2f) {
+                                minX
+                            } else {
+                                maxX
+                            }
+                            val startX = offsetX
+                            snapJob = scope.launch {
+                                animate(
+                                    initialValue = startX,
+                                    targetValue = targetX,
+                                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+                                ) { value, _ -> offsetX = value }
+                            }
+                        }
+                    },
+                    onDragCancel = {
+                        offsetX = offsetX.coerceIn(minX, maxX)
+                        offsetY = offsetY.coerceIn(minY, maxY)
+                    },
+                    onDrag = { change, dragAmount ->
+                        change.consume()
+                        dragDistancePx += kotlin.math.abs(dragAmount.x) +
+                            kotlin.math.abs(dragAmount.y)
+                        offsetX = (offsetX + dragAmount.x).coerceIn(minX, maxX)
+                        offsetY = (offsetY + dragAmount.y).coerceIn(minY, maxY)
+                    }
+                )
+            }
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            if (activeAccount != null) {
+                AccountAvatar(account = activeAccount, size = 46.dp)
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .size(20.dp)
+                    .clip(CircleShape)
+                    .background(MuseColors.SurfaceWhite),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.SwapHoriz,
+                    contentDescription = "Pindah akun Muse",
+                    tint = MuseColors.Accent,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+        }
     }
 }
 

@@ -100,6 +100,9 @@ class MainActivity : ComponentActivity() {
     private var selectedHomeTab by mutableStateOf(HomeTab.ACCOUNTS)
     private var selectedFilter by mutableStateOf(AccountFilter.ALL)
     private var activeAccountId by mutableStateOf<String?>(null)
+    // Akun Muse terakhir yang dibuka; jadi penanda profil aktif di bubble
+    // melayang ruang grup saat tidak ada akun yang sedang terbuka.
+    private var lastActiveAccountId by mutableStateOf<String?>(null)
     private var showAddSheet by mutableStateOf(false)
     private var telemetry by mutableStateOf(HomeTelemetry())
     private var dailyActivity by mutableStateOf<List<DailyActivityPoint>>(emptyList())
@@ -237,6 +240,8 @@ class MainActivity : ComponentActivity() {
                         groupRoomContent = {
                             GroupRoomPage(
                                 room = groupRoom,
+                                accounts = accounts,
+                                activeAccountId = activeAccountId ?: lastActiveAccountId,
                                 warmAccountIds = warmAccountIds,
                                 onOpenAccount = ::openAccount,
                                 onWakeAccount = ::warmGroupRoomAgent
@@ -652,6 +657,7 @@ class MainActivity : ComponentActivity() {
         dailyActivity = accountRepository.loadRecentDailyActivity()
         sessionStartElapsedMs = SystemClock.elapsedRealtime()
         activeAccountId = account.id
+        lastActiveAccountId = account.id
         webViewManager.setAccountBackgroundState(account.id, inBackground = false)
     }
 
@@ -674,6 +680,7 @@ class MainActivity : ComponentActivity() {
         dailyActivity = accountRepository.loadRecentDailyActivity()
         sessionStartElapsedMs = SystemClock.elapsedRealtime()
         activeAccountId = newAccount.id
+        lastActiveAccountId = newAccount.id
     }
 
     private fun renameAccount(account: MuseAccount, newLabel: String) {

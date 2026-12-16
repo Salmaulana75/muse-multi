@@ -68,6 +68,40 @@ internal class SpaceWebViewBridge(
         onProgress: (String) -> Unit
     ): Result<String> {
         val account = member.account
+        // Build compact group context prompt
+        val prompt = buildTurnPrompt(
+            member = member,
+            roomName = roomName,
+            allMembers = allMembers,
+            recentMessages = recentMessages,
+            latestUserText = latestUserText,
+            replyTo = replyTo,
+            mandorMember = mandorMember,
+            callerLabel = callerLabel
+        )
+        return dispatchPreparedPrompt(account, prompt, latestUserText, onProgress)
+    }
+
+    /**
+     * Kirim prompt langsung ke satu akun agen di luar ruang grup (mis. menu
+     * Skill Agen meminta agen mengisi daftar skill-nya sendiri). Memakai
+     * jalur WebView yang sama persis dengan dispatch grup; balasan hanya
+     * dikembalikan ke pemanggil, tidak diposting ke mana pun. Hanya dipanggil
+     * dari ketukan pengguna.
+     */
+    suspend fun dispatchDirectPrompt(
+        account: MuseAccount,
+        prompt: String,
+        marker: String,
+        onProgress: (String) -> Unit
+    ): Result<String> = dispatchPreparedPrompt(account, prompt, marker, onProgress)
+
+    private suspend fun dispatchPreparedPrompt(
+        account: MuseAccount,
+        prompt: String,
+        marker: String,
+        onProgress: (String) -> Unit
+    ): Result<String> {
         onProgress("Membangunkan ${account.label}...")
 
         val webView = withContext(Dispatchers.Main) {
@@ -96,18 +130,6 @@ internal class SpaceWebViewBridge(
         val baselineAssistantCount = baselineJson?.optInt("assistantCount", 0) ?: 0
         val baselineLastAssistantText = baselineJson?.optString("lastAssistantText", "") ?: ""
 
-        // 3. Build compact group context prompt
-        val prompt = buildTurnPrompt(
-            member = member,
-            roomName = roomName,
-            allMembers = allMembers,
-            recentMessages = recentMessages,
-            latestUserText = latestUserText,
-            replyTo = replyTo,
-            mandorMember = mandorMember,
-            callerLabel = callerLabel
-        )
-
         // 3b. Jangan injeksi saat agen masih generating (tombol kirim bisa jadi
         // tombol stop / composer terkunci) — tunggu sampai idle dulu.
         if (!awaitIdleBeforeInject(webView, account.label, onProgress)) {
@@ -123,7 +145,7 @@ internal class SpaceWebViewBridge(
             webView = webView,
             prompt = prompt,
             baselineUserCount = baselineUserCount,
-            marker = latestUserText,
+            marker = marker,
             label = account.label,
             onProgress = onProgress
         )
@@ -140,7 +162,7 @@ internal class SpaceWebViewBridge(
             baselineUserCount = baselineUserCount,
             baselineAssistantCount = baselineAssistantCount,
             baselineLastAssistantText = baselineLastAssistantText,
-            userMessageMarker = latestUserText,
+            userMessageMarker = marker,
             onStillThinking = { sec ->
                 if (sec >= 8) {
                     onProgress("${account.label} memproses (${sec}d)...")

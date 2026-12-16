@@ -151,7 +151,8 @@ class MainActivity : ComponentActivity() {
         groupRoom = GroupRoom(
             scope = lifecycleScope,
             spaceClient = CloudflareSpaceClient(this),
-            webBridge = spaceWebViewBridge
+            webBridge = spaceWebViewBridge,
+            context = applicationContext
         )
         accounts = accountRepository.loadAccounts()
         dailyActivity = accountRepository.loadRecentDailyActivity()
@@ -363,6 +364,16 @@ class MainActivity : ComponentActivity() {
                             MuseWebViewManager.setLightBrowserDownloadEnabled(
                                 this@MainActivity, enabled
                             )
+                        },
+                        skillRequestStatusByAccount = groupRoom.skillRequestStatusByAccount,
+                        skillRequestingAccountIds = groupRoom.skillRequestingAccountIds,
+                        onRequestAgentSkills = { target ->
+                            refreshGroupRoom()
+                            groupRoom.requestAgentSkills(target.id)
+                        },
+                        onRequestAllAgentSkills = {
+                            refreshGroupRoom()
+                            groupRoom.requestAllAgentSkills()
                         }
                     )
 

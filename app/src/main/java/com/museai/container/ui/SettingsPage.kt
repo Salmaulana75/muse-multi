@@ -66,6 +66,13 @@ fun SettingsPage(
     onToggleBackgroundMonitor: (Boolean) -> Unit,
     onToggleLightBrowserDownload: (Boolean) -> Unit = {},
     onCloseAllWarmTabs: () -> Unit,
+    accounts: List<MuseAccount> = emptyList(),
+    cookieAccountIds: Set<String> = emptySet(),
+    skillRequestStatusByAccount: Map<String, String> = emptyMap(),
+    skillRequestingAccountIds: Set<String> = emptySet(),
+    onRequestAgentSkills: (MuseAccount) -> Unit = {},
+    onRequestAllAgentSkills: () -> Unit = {},
+    onOpenAccount: (MuseAccount) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -283,6 +290,17 @@ fun SettingsPage(
             }
         }
 
+
+        // Menu Skill Agen: tiap agen mengisi daftar skill-nya sendiri.
+        agentSkillsItems(
+            accounts = accounts,
+            cookieAccountIds = cookieAccountIds,
+            skillRequestStatusByAccount = skillRequestStatusByAccount,
+            skillRequestingAccountIds = skillRequestingAccountIds,
+            onRequestAgentSkills = onRequestAgentSkills,
+            onRequestAllAgentSkills = onRequestAllAgentSkills,
+            onOpenAccount = onOpenAccount
+        )
 
         // Card 3: Memori & Penyimpanan
         item(key = "memory_card", contentType = "memory_card") {

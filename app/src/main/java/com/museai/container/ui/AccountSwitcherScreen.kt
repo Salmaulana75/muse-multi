@@ -158,6 +158,10 @@ fun AccountSwitcherScreen(
     onToggleCardSound: (Boolean) -> Unit = {},
     onToggleBackgroundMonitor: (Boolean) -> Unit = {},
     onToggleLightBrowserDownload: (Boolean) -> Unit = {},
+    skillRequestStatusByAccount: Map<String, String> = emptyMap(),
+    skillRequestingAccountIds: Set<String> = emptySet(),
+    onRequestAgentSkills: (MuseAccount) -> Unit = {},
+    onRequestAllAgentSkills: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inspectingAccountId by remember { mutableStateOf<String?>(null) }
@@ -230,7 +234,14 @@ fun AccountSwitcherScreen(
                         onToggleCardSound = onToggleCardSound,
                         onToggleBackgroundMonitor = onToggleBackgroundMonitor,
                         onToggleLightBrowserDownload = onToggleLightBrowserDownload,
-                        onCloseAllWarmTabs = onCloseAllWarmTabs
+                        onCloseAllWarmTabs = onCloseAllWarmTabs,
+                        accounts = accounts,
+                        cookieAccountIds = cookieAccountIds,
+                        skillRequestStatusByAccount = skillRequestStatusByAccount,
+                        skillRequestingAccountIds = skillRequestingAccountIds,
+                        onRequestAgentSkills = onRequestAgentSkills,
+                        onRequestAllAgentSkills = onRequestAllAgentSkills,
+                        onOpenAccount = onOpenAccount
                     )
                 }
             }

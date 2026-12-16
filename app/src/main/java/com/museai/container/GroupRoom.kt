@@ -1,5 +1,6 @@
 package com.museai.container
 
+import android.content.Context
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -32,8 +33,10 @@ internal data class RoomMember(
 internal class GroupRoom(
     private val scope: CoroutineScope,
     private val spaceClient: CloudflareSpaceClient,
-    private val webBridge: SpaceWebViewBridge? = null
+    private val webBridge: SpaceWebViewBridge? = null,
+    context: Context? = null
 ) {
+    private val appContext: Context? = context?.applicationContext
     var config by mutableStateOf(spaceClient.loadConfig())
         private set
     var members by mutableStateOf<List<RoomMember>>(emptyList())
@@ -64,7 +67,19 @@ internal class GroupRoom(
     var errorMessage by mutableStateOf<String?>(null)
         private set
 
+    // Menu Skill Agen: status permintaan "Minta agen isi" per akun dan akun
+    // yang sedang diminta, agar kartu profil bisa menampilkan prosesnya.
+    var skillRequestStatusByAccount by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    var skillRequestingAccountIds by mutableStateOf<Set<String>>(emptySet())
+        private set
+
     private var pollingJob: Job? = null
+    private var sweepJob: Job? = null
+    // Mesin poling penyapu: kunci "idPesan:idAkun" yang sudah pernah
+    // di-dispatch ulang oleh penyapu, agar pesan yang sama tidak pernah
+    // dipanggil dua kali.
+    private val sweptDispatchKeys = ConcurrentHashMap.newKeySet<String>()
     private val activeDispatchJobs = CopyOnWriteArrayList<Job>()
     private val accountMutexes = ConcurrentHashMap<String, Mutex>()
     private val activeTurnCounts = ConcurrentHashMap<String, AtomicInteger>()
@@ -101,6 +116,7 @@ internal class GroupRoom(
         config = saved
         messages = emptyList()
         lastMessageId = 0L
+        sweptDispatchKeys.clear()
         errorMessage = null
         if (!saved.isConfigured) {
             isConnected = false
@@ -142,11 +158,110 @@ internal class GroupRoom(
                 fetchIncremental(initial = false)
             }
         }
+        startSweepEngine()
     }
 
     fun stopPolling() {
         pollingJob?.cancel()
         pollingJob = null
+        sweepJob?.cancel()
+        sweepJob = null
+    }
+
+    /**
+     * Mesin poling penyapu tiap 5 detik: memeriksa pesan terbaru ruangan
+     * (dari data polling 1 detik yang sudah ada, tanpa request jaringan
+     * baru) dan memanggil ulang agen yang di-tag tetapi belum membalas dan
+     * belum pernah di-dispatch penyapu. Berhenti bersih bersama polling.
+     */
+    private fun startSweepEngine() {
+        if (sweepJob?.isActive == true) return
+        sweepJob = scope.launch {
+            while (isActive) {
+                delay(SWEEP_INTERVAL_MS)
+                if (!config.isConfigured || webBridge == null) continue
+                runCatching { sweepUnansweredMentions() }
+            }
+        }
+    }
+
+    private fun sweepUnansweredMentions() {
+        val roster = members
+        if (roster.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val snapshot = messages.toList()
+        if (snapshot.isEmpty()) return
+        // Rantai antar-agen: hitung pesan agen beruntun sejak pesan pengguna
+        // terakhir; pesan pengguna baru mereset hitungan ini.
+        var agentChainSinceUser = 0
+        for (msg in snapshot) {
+            agentChainSinceUser = if (msg.role == "user") 0 else if (msg.role == "agent") agentChainSinceUser + 1 else agentChainSinceUser
+        }
+        var dispatchedThisSweep = 0
+        for (msg in snapshot.asReversed()) {
+            if (dispatchedThisSweep >= 6) break
+            if (msg.role != "user" && msg.role != "agent") continue
+            // Hanya pesan segar: cukup tua agar dispatch normal sempat jalan,
+            // cukup muda agar riwayat lama tidak dipanggil ulang.
+            val ageMs = now - msg.createdAt
+            if (msg.createdAt <= 0L || ageMs < SWEEP_MIN_AGE_MS || ageMs > SWEEP_MAX_AGE_MS) continue
+            val typed = ROOM_MENTION.findAll(msg.text)
+                .map { it.groupValues[1].lowercase(Locale.ROOT) }
+                .toSet()
+            val stored = msg.mentions.map { it.lowercase(Locale.ROOT) }.toSet()
+            val mentioned = typed + stored
+            if (mentioned.isEmpty()) continue
+            val senderMember = roster.firstOrNull {
+                it.account.label.equals(msg.sender, ignoreCase = true) ||
+                    it.mention.equals(msg.sender, ignoreCase = true)
+            }
+            val targets = roster.filter { member ->
+                member.mention.lowercase(Locale.ROOT) in mentioned &&
+                    member.account.id != senderMember?.account?.id &&
+                    member.hasSavedCookie
+            }.take(6)
+            for (target in targets) {
+                if (dispatchedThisSweep >= 6) break
+                val key = "${msg.id}:${target.account.id}"
+                if (key in sweptDispatchKeys) continue
+                // Sudah ada balasan agen itu sesudah pesan ini? Berarti terjawab.
+                val alreadyAnswered = snapshot.any {
+                    it.id > msg.id && it.role == "agent" &&
+                        it.sender.equals(target.account.label, ignoreCase = true)
+                }
+                if (alreadyAnswered) {
+                    sweptDispatchKeys.add(key)
+                    continue
+                }
+                // Agen sedang menjawab/mengantre lewat dispatch normal: jangan
+                // dobel, periksa lagi pada sapuan berikutnya.
+                if ((activeTurnCounts[target.account.id]?.get() ?: 0) > 0) continue
+                // Hormati batas rantai antar-agen untuk panggilan dari agen.
+                if (msg.role == "agent" && agentChainSinceUser >= MAX_AGENT_CHAIN_DEPTH) {
+                    sweptDispatchKeys.add(key)
+                    continue
+                }
+                if (!sweptDispatchKeys.add(key)) continue
+                dispatchedThisSweep++
+                dispatchStatus = "Mesin poling: memanggil ulang @${target.mention}..."
+                launchParallelAgentRelay(
+                    activeConfig = config,
+                    targets = listOf(target),
+                    roster = roster,
+                    latestUserText = msg.text,
+                    replyTo = if (msg.role == "agent") msg else null,
+                    afterMessageId = msg.id,
+                    chainDepth = if (msg.role == "agent") agentChainSinceUser else 0,
+                    callerLabel = if (msg.role == "agent") msg.sender else null
+                )
+            }
+        }
+        if (sweptDispatchKeys.size > 600) {
+            val cutoff = snapshot.maxOf { it.id } - 300
+            sweptDispatchKeys.removeAll { key ->
+                (key.substringBefore(':').toLongOrNull() ?: Long.MAX_VALUE) < cutoff
+            }
+        }
     }
 
     fun cancelDispatch() {
@@ -500,6 +615,126 @@ internal class GroupRoom(
         )
     }
 
+    /**
+     * Menu Skill Agen: minta satu agen mengisi daftar skill-nya sendiri.
+     * Hanya jalan dari ketukan pengguna ("Minta agen isi"). Prompt dikirim
+     * lewat jalur dispatch WebView yang sama dengan grup dan antre di mutex
+     * akun yang sama, jadi tidak tabrakan dengan giliran grup. Balasan agen
+     * diparse dan disimpan otomatis sebagai daftar skill profil itu; balasan
+     * tidak diposting ke ruang grup.
+     */
+    fun requestAgentSkills(accountId: String) {
+        val member = members.firstOrNull { it.account.id == accountId }
+        if (member == null) {
+            setSkillRequestStatus(accountId, "Profil tidak ditemukan. Coba buka ulang Pengaturan.")
+            return
+        }
+        requestAgentSkills(member)
+    }
+
+    /** Minta semua agen yang sudah login mengisi daftar skill-nya, paralel. */
+    fun requestAllAgentSkills() {
+        members.filter { it.hasSavedCookie }
+            .take(6)
+            .forEach { member -> requestAgentSkills(member) }
+        members.filter { !it.hasSavedCookie }.forEach { member ->
+            setSkillRequestStatus(
+                member.account.id,
+                "${member.account.label} belum login, dilewati. Login dulu lewat tab Akun."
+            )
+        }
+    }
+
+    private fun requestAgentSkills(member: RoomMember) {
+        val account = member.account
+        if (account.id in skillRequestingAccountIds) return
+        val bridge = webBridge
+        val context = appContext
+        if (bridge == null || context == null) {
+            setSkillRequestStatus(account.id, "Jalur agen belum siap. Coba lagi sebentar lagi.")
+            return
+        }
+        if (!member.hasSavedCookie) {
+            setSkillRequestStatus(
+                account.id,
+                "${account.label} belum login di muse.ai. Buka tab Akun untuk login dulu."
+            )
+            return
+        }
+
+        skillRequestingAccountIds = skillRequestingAccountIds + account.id
+        setSkillRequestStatus(account.id, "Meminta ${account.label} mengisi daftar skill-nya...")
+        activeTurnCounts.computeIfAbsent(account.id) { AtomicInteger(0) }.incrementAndGet()
+        statusByAccount.putIfAbsent(account.id, "Mengisi daftar skill...")
+        publishAggregateStatus()
+
+        val job = scope.launch {
+            try {
+                val mutex = accountMutexes.computeIfAbsent(account.id) { Mutex() }
+                if (mutex.isLocked) {
+                    setSkillRequestStatus(
+                        account.id,
+                        "${account.label} mengantre, menunggu giliran..."
+                    )
+                }
+                val result = mutex.withLock {
+                    bridge.dispatchDirectPrompt(
+                        account = account,
+                        prompt = agentSkillRequestPrompt(account.label),
+                        marker = "DAFTAR SKILL AGEN",
+                        onProgress = { status ->
+                            scope.launch(Dispatchers.Main) {
+                                setSkillRequestStatus(account.id, status)
+                            }
+                        }
+                    )
+                }
+                withContext(Dispatchers.Main) {
+                    result.onSuccess { reply ->
+                        val skills = parseAgentSkillReply(reply)
+                        if (skills.isEmpty()) {
+                            setSkillRequestStatus(
+                                account.id,
+                                "Balasan ${account.label} tidak terbaca sebagai daftar skill. Coba minta lagi."
+                            )
+                        } else {
+                            saveAgentSkills(context, account.id, skills)
+                            setSkillRequestStatus(
+                                account.id,
+                                "Berhasil: ${skills.size} skill diisi oleh ${account.label} sendiri."
+                            )
+                        }
+                    }.onFailure { err ->
+                        if (err is CancellationException) throw err
+                        setSkillRequestStatus(
+                            account.id,
+                            err.localizedMessage ?: "Gagal meminta ${account.label} mengisi skill."
+                        )
+                    }
+                }
+            } catch (cancelled: CancellationException) {
+                setSkillRequestStatus(account.id, "Permintaan ke ${account.label} dibatalkan.")
+                throw cancelled
+            } finally {
+                withContext(Dispatchers.Main) {
+                    skillRequestingAccountIds = skillRequestingAccountIds - account.id
+                    val remaining = activeTurnCounts[account.id]?.decrementAndGet() ?: 0
+                    if (remaining <= 0) {
+                        activeTurnCounts.remove(account.id)
+                        statusByAccount.remove(account.id)
+                    }
+                    publishAggregateStatus()
+                }
+            }
+        }
+        activeDispatchJobs.add(job)
+        job.invokeOnCompletion { activeDispatchJobs.remove(job) }
+    }
+
+    private fun setSkillRequestStatus(accountId: String, status: String) {
+        skillRequestStatusByAccount = skillRequestStatusByAccount + (accountId to status)
+    }
+
     private fun publishAggregateStatus() {
         val activeIds = activeTurnCounts.entries
             .filter { it.value.get() > 0 }
@@ -663,6 +898,9 @@ internal class GroupRoom(
 }
 
 private const val MAX_AGENT_CHAIN_DEPTH = 4
+private const val SWEEP_INTERVAL_MS = 5_000L
+private const val SWEEP_MIN_AGE_MS = 20_000L
+private const val SWEEP_MAX_AGE_MS = 10 * 60_000L
 private val ROOM_MENTION = Regex("(?<![\\p{L}\\p{N}_@])@([a-zA-Z0-9_-]+)")
 private val ACTIVE_MENTION_QUERY = Regex("(^|\\s)@([a-zA-Z0-9_-]*)$")
 

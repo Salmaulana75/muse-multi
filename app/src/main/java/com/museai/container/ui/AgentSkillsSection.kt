@@ -1,5 +1,6 @@
 package com.museai.container.ui
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -9,16 +10,17 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyListScope
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
-import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -29,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -38,19 +41,28 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.museai.container.agentSkillsFilledAt
 import com.museai.container.agentSkillsFor
 import com.museai.container.saveAgentSkills
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
- * Bagian "Skill Agen" di Pengaturan: daftar skill tiap profil Muse.
- *
- * Daftar ini catatan lokal pengguna (tambah/ubah/hapus sendiri, tersimpan
- * persisten) karena aplikasi tidak bisa membaca skill akun Muse secara
- * otomatis. Tombol "Tanya skill-nya" membuka chat akun itu agar pengguna
- * bertanya langsung ke agennya; tidak ada dispatch diam-diam.
+ * Menu Skill Agen di Pengaturan: kartu per profil berisi daftar skill agen
+ * itu. Jalur utamanya agen mengisi sendiri lewat tombol "Minta agen isi"
+ * (atau "Minta semua agen isi"); aplikasi mengirim prompt ke akun agen dan
+ * menyimpan balasannya otomatis. Pengguna tetap bisa menambah/mengubah/
+ * menghapus manual bila mau.
  */
-fun LazyListScope.agentSkillsItems(
+internal fun LazyListScope.agentSkillsItems(
     accounts: List<MuseAccount>,
+    cookieAccountIds: Set<String>,
+    skillRequestStatusByAccount: Map<String, String>,
+    skillRequestingAccountIds: Set<String>,
+    onRequestAgentSkills: (MuseAccount) -> Unit,
+    onRequestAllAgentSkills: () -> Unit,
     onOpenAccount: (MuseAccount) -> Unit
 ) {
     item(key = "agent_skills_header", contentType = "agent_skills_header") {
@@ -60,47 +72,98 @@ fun LazyListScope.agentSkillsItems(
                 containerColor = MuseColors.SurfaceWhite,
                 borderColor = MuseColors.BorderSubtle
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(18.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = MuseColors.AccentSoft,
-                        modifier = Modifier.size(40.dp)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Rounded.Extension,
-                                contentDescription = null,
-                                tint = MuseColors.AccentText,
-                                modifier = Modifier.size(20.dp)
+                        Surface(
+                            shape = CircleShape,
+                            color = MuseColors.AccentSoft,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Bolt,
+                                    contentDescription = null,
+                                    tint = MuseColors.AccentText,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Skill Agen",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MuseColors.TextPrimary
+                            )
+                            Text(
+                                text = "Tiap agen mengisi daftar skill-nya sendiri. Ketuk \"Minta agen isi\", " +
+                                    "aplikasi bertanya ke akun agen itu dan menyimpan jawabannya otomatis di sini.",
+                                style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                                color = MuseColors.TextSecondary
                             )
                         }
                     }
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(2.dp)
+
+                    val anyRequesting = skillRequestingAccountIds.isNotEmpty()
+                    Surface(
+                        onClick = onRequestAllAgentSkills,
+                        enabled = !anyRequesting && accounts.isNotEmpty(),
+                        shape = CircleShape,
+                        color = if (!anyRequesting && accounts.isNotEmpty()) {
+                            MuseColors.Accent
+                        } else {
+                            MuseColors.SurfaceSoft
+                        },
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "Skill Agen",
-                            style = MaterialTheme.typography.titleSmall.copy(
-                                fontWeight = FontWeight.Bold
-                            ),
-                            color = MuseColors.TextPrimary
-                        )
-                        Text(
-                            text = "Daftar skill tiap agen Muse. Aplikasi tidak bisa membaca " +
-                                "skill akun Muse secara otomatis, jadi daftar ini catatan " +
-                                "kamu sendiri: tambah, ubah, atau hapus per profil. " +
-                                "Ketuk \"Tanya skill-nya\" untuk bertanya langsung ke agennya, " +
-                                "atau panggil @namanya di grup.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MuseColors.TextSecondary
-                        )
+                        Row(
+                            modifier = Modifier
+                                .height(44.dp)
+                                .padding(horizontal = 14.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            if (anyRequesting) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(16.dp),
+                                    color = MuseColors.AccentText,
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Refresh,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                            }
+                            Text(
+                                text = if (anyRequesting) {
+                                    "  Agen sedang mengisi..."
+                                } else {
+                                    "  Minta semua agen isi"
+                                },
+                                style = MaterialTheme.typography.labelLarge,
+                                color = if (!anyRequesting && accounts.isNotEmpty()) {
+                                    Color.White
+                                } else {
+                                    MuseColors.TextMuted
+                                },
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
@@ -110,29 +173,28 @@ fun LazyListScope.agentSkillsItems(
     if (accounts.isEmpty()) {
         item(key = "agent_skills_empty", contentType = "agent_skills_empty") {
             Box(modifier = Modifier.padding(horizontal = 18.dp)) {
-                EditorialCard(
-                    shape = RoundedCornerShape(24.dp),
-                    containerColor = MuseColors.SurfaceWhite,
-                    borderColor = MuseColors.BorderSubtle
-                ) {
-                    Text(
-                        text = "Belum ada profil akun. Tambahkan akun dulu untuk mencatat skill agennya.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MuseColors.TextSecondary,
-                        modifier = Modifier.padding(18.dp)
-                    )
-                }
+                Text(
+                    text = "Belum ada profil agen. Tambah profil dulu di tab Akun.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MuseColors.TextSecondary,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
             }
         }
     }
 
-    items(
-        items = accounts,
-        key = { account -> "agent_skills_${account.id}" },
-        contentType = { "agent_skills_account" }
-    ) { account ->
-        Box(modifier = Modifier.padding(horizontal = 18.dp)) {
-            AgentSkillsCard(account = account, onOpenAccount = onOpenAccount)
+    accounts.forEach { account ->
+        item(key = "agent_skills_${account.id}", contentType = "agent_skills_card") {
+            Box(modifier = Modifier.padding(horizontal = 18.dp)) {
+                AgentSkillsCard(
+                    account = account,
+                    hasSavedCookie = account.id in cookieAccountIds,
+                    requestStatus = skillRequestStatusByAccount[account.id],
+                    isRequesting = account.id in skillRequestingAccountIds,
+                    onRequestAgentSkills = { onRequestAgentSkills(account) },
+                    onOpenAccount = { onOpenAccount(account) }
+                )
+            }
         }
     }
 }
@@ -140,21 +202,26 @@ fun LazyListScope.agentSkillsItems(
 @Composable
 private fun AgentSkillsCard(
     account: MuseAccount,
-    onOpenAccount: (MuseAccount) -> Unit
+    hasSavedCookie: Boolean,
+    requestStatus: String?,
+    isRequesting: Boolean,
+    onRequestAgentSkills: () -> Unit,
+    onOpenAccount: () -> Unit
 ) {
     val context = LocalContext.current
-    var skills by remember(account.id, account.label) {
-        mutableStateOf(agentSkillsFor(context, account.id, account.label))
+    // Dibaca ulang tiap recomposition (status permintaan berubah saat agen
+    // selesai) agar daftar yang baru disimpan agen langsung tampil.
+    var manualEditEpoch by remember(account.id) { mutableIntStateOf(0) }
+    val skills = remember(account.id, manualEditEpoch, requestStatus, isRequesting) {
+        agentSkillsFor(context, account.id)
     }
-    // null = dialog tertutup; -1 = tambah baru; >= 0 = ubah skill pada indeks itu.
-    var editingIndex by remember(account.id) { mutableStateOf<Int?>(null) }
-    var draft by remember(account.id) { mutableStateOf("") }
-    var deletingSkill by remember(account.id) { mutableStateOf<String?>(null) }
+    val filledAt = remember(account.id, manualEditEpoch, requestStatus, isRequesting) {
+        agentSkillsFilledAt(context, account.id)
+    }
 
-    fun persist(updated: List<String>) {
-        skills = updated
-        saveAgentSkills(context, account.id, updated)
-    }
+    var editingSkillIndex by remember(account.id) { mutableStateOf<Int?>(null) }
+    var showAddSkill by remember(account.id) { mutableStateOf(false) }
+    var deletingSkillIndex by remember(account.id) { mutableStateOf<Int?>(null) }
 
     EditorialCard(
         shape = RoundedCornerShape(24.dp),
@@ -168,11 +235,24 @@ private fun AgentSkillsCard(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalAlignment = Alignment.CenterVertically
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                AccountAvatar(account = account, size = 42.dp)
+                Surface(
+                    shape = CircleShape,
+                    color = account.accentColor,
+                    modifier = Modifier.size(40.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = account.initials,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color.White
+                        )
+                    }
+                }
                 Column(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -185,73 +265,74 @@ private fun AgentSkillsCard(
                         color = MuseColors.TextPrimary
                     )
                     Text(
-                        text = if (skills.isEmpty()) {
-                            "Skill belum dicatat"
-                        } else {
-                            "${skills.size} skill tercatat"
+                        text = when {
+                            skills.isNotEmpty() && filledAt > 0L ->
+                                "${skills.size} skill tercatat • diisi ${formatFilledAt(filledAt)}"
+                            skills.isNotEmpty() -> "${skills.size} skill tercatat"
+                            else -> "Skill belum diisi"
                         },
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
                         color = MuseColors.TextSecondary
                     )
                 }
             }
 
+            if (!hasSavedCookie) {
+                Text(
+                    text = "${account.label} belum login di muse.ai. Login dulu lewat tab Akun, " +
+                        "baru ia bisa mengisi daftar skill-nya.",
+                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                    color = MuseColors.StatusDangerText
+                )
+            }
+
             if (skills.isEmpty()) {
                 Text(
-                    text = "Belum dicatat. Tanya agennya langsung, lalu catat skill-nya di sini.",
+                    text = "Belum ada daftar skill. Ketuk \"Minta agen isi\" dan ${account.label} " +
+                        "akan menyebutkan skill-nya sendiri.",
                     style = MaterialTheme.typography.bodySmall,
-                    color = MuseColors.TextMuted
+                    color = MuseColors.TextSecondary
                 )
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     skills.forEachIndexed { index, skill ->
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(6.dp)
-                                    .padding(end = 0.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Surface(
-                                    shape = CircleShape,
-                                    color = MuseColors.Accent,
-                                    modifier = Modifier.size(6.dp)
-                                ) {}
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Bolt,
+                                contentDescription = null,
+                                tint = MuseColors.Accent,
+                                modifier = Modifier.size(15.dp)
+                            )
                             Text(
                                 text = skill,
-                                style = MaterialTheme.typography.bodyMedium,
+                                style = MaterialTheme.typography.bodySmall,
                                 color = MuseColors.TextPrimary,
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .padding(start = 10.dp)
+                                modifier = Modifier.weight(1f)
                             )
                             IconButton(
-                                onClick = {
-                                    draft = skill
-                                    editingIndex = index
-                                },
-                                modifier = Modifier.size(36.dp)
+                                onClick = { editingSkillIndex = index },
+                                modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.Edit,
-                                    contentDescription = "Ubah skill $skill",
+                                    contentDescription = "Ubah skill",
                                     tint = MuseColors.TextMuted,
-                                    modifier = Modifier.size(17.dp)
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                             IconButton(
-                                onClick = { deletingSkill = skill },
-                                modifier = Modifier.size(36.dp)
+                                onClick = { deletingSkillIndex = index },
+                                modifier = Modifier.size(32.dp)
                             ) {
                                 Icon(
                                     imageVector = Icons.Rounded.DeleteOutline,
-                                    contentDescription = "Hapus skill $skill",
-                                    tint = MuseColors.StatusDangerText,
-                                    modifier = Modifier.size(17.dp)
+                                    contentDescription = "Hapus skill",
+                                    tint = MuseColors.TextMuted,
+                                    modifier = Modifier.size(16.dp)
                                 )
                             }
                         }
@@ -262,53 +343,86 @@ private fun AgentSkillsCard(
                 }
             }
 
+            if (requestStatus != null) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MuseColors.SurfaceSoft,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        if (isRequesting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                color = MuseColors.AccentText,
+                                strokeWidth = 2.dp
+                            )
+                        }
+                        Text(
+                            text = requestStatus,
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
+                            color = MuseColors.TextSecondary
+                        )
+                    }
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Surface(
-                    onClick = { onOpenAccount(account) },
+                    onClick = onRequestAgentSkills,
+                    enabled = !isRequesting,
                     shape = CircleShape,
-                    color = MuseColors.Accent,
+                    color = if (!isRequesting) MuseColors.Accent else MuseColors.SurfaceSoft,
                     modifier = Modifier.weight(1f)
                 ) {
                     Row(
                         modifier = Modifier
-                            .height(42.dp)
+                            .height(40.dp)
                             .padding(horizontal = 12.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.ChatBubbleOutline,
-                            contentDescription = null,
-                            tint = Color.White,
-                            modifier = Modifier.size(17.dp)
-                        )
+                        if (isRequesting) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(15.dp),
+                                color = MuseColors.AccentText,
+                                strokeWidth = 2.dp
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = null,
+                                tint = Color.White,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                         Text(
-                            text = "  Tanya skill-nya",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = Color.White,
+                            text = if (isRequesting) "  Menunggu ${account.label}..." else "  Minta agen isi",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = if (!isRequesting) Color.White else MuseColors.TextMuted,
                             maxLines = 1
                         )
                     }
                 }
+
                 Surface(
-                    onClick = {
-                        draft = ""
-                        editingIndex = -1
-                    },
+                    onClick = { showAddSkill = true },
                     shape = CircleShape,
                     color = MuseColors.SurfaceSoft,
-                    border = androidx.compose.foundation.BorderStroke(
-                        1.dp,
-                        MuseColors.BorderSubtle
-                    )
+                    border = BorderStroke(1.dp, MuseColors.BorderSubtle)
                 ) {
                     Row(
                         modifier = Modifier
-                            .height(42.dp)
-                            .padding(horizontal = 14.dp),
+                            .height(40.dp)
+                            .padding(horizontal = 12.dp),
                         horizontalArrangement = Arrangement.Center,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -316,13 +430,37 @@ private fun AgentSkillsCard(
                             imageVector = Icons.Rounded.Add,
                             contentDescription = null,
                             tint = MuseColors.TextPrimary,
-                            modifier = Modifier.size(17.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                         Text(
-                            text = " Tambah skill",
-                            style = MaterialTheme.typography.labelLarge,
+                            text = " Tambah",
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
                             color = MuseColors.TextPrimary,
                             maxLines = 1
+                        )
+                    }
+                }
+
+                Surface(
+                    onClick = onOpenAccount,
+                    shape = CircleShape,
+                    color = MuseColors.SurfaceSoft,
+                    border = BorderStroke(1.dp, MuseColors.BorderSubtle)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .height(40.dp)
+                            .padding(horizontal = 12.dp),
+                        horizontalArrangement = Arrangement.Center,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.ChatBubbleOutline,
+                            contentDescription = "Buka chat ${account.label}",
+                            tint = MuseColors.TextPrimary,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -330,79 +468,109 @@ private fun AgentSkillsCard(
         }
     }
 
-    editingIndex?.let { index ->
-        AlertDialog(
-            onDismissRequest = { editingIndex = null },
-            title = {
-                Text(
-                    text = if (index < 0) {
-                        "Tambah skill ${account.label}"
-                    } else {
-                        "Ubah skill ${account.label}"
-                    }
-                )
-            },
-            text = {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it },
-                    label = { Text("Nama skill") },
-                    placeholder = { Text("Mis. Edit video pendek") },
-                    singleLine = false,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        val cleaned = draft.trim()
-                        if (cleaned.isNotEmpty()) {
-                            val updated = if (index < 0) {
-                                skills + cleaned
-                            } else {
-                                skills.mapIndexed { i, old ->
-                                    if (i == index) cleaned else old
-                                }
-                            }
-                            persist(updated.distinct())
-                        }
-                        editingIndex = null
-                    },
-                    enabled = draft.isNotBlank()
-                ) {
-                    Text("Simpan")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { editingIndex = null }) {
-                    Text("Batal")
-                }
+    if (showAddSkill) {
+        SkillEditDialog(
+            title = "Tambah skill ${account.label}",
+            initialText = "",
+            confirmLabel = "Tambah",
+            onDismiss = { showAddSkill = false },
+            onConfirm = { text ->
+                saveAgentSkills(context, account.id, skills + text)
+                manualEditEpoch++
+                showAddSkill = false
             }
         )
     }
 
-    deletingSkill?.let { skill ->
-        AlertDialog(
-            onDismissRequest = { deletingSkill = null },
-            title = { Text("Hapus skill?") },
-            text = {
-                Text("\"$skill\" akan dihapus dari daftar skill ${account.label}.")
-            },
-            confirmButton = {
-                TextButton(
-                    onClick = {
-                        persist(skills - skill)
-                        deletingSkill = null
+    editingSkillIndex?.let { index ->
+        val current = skills.getOrNull(index)
+        if (current != null) {
+            SkillEditDialog(
+                title = "Ubah skill ${account.label}",
+                initialText = current,
+                confirmLabel = "Simpan",
+                onDismiss = { editingSkillIndex = null },
+                onConfirm = { text ->
+                    saveAgentSkills(
+                        context,
+                        account.id,
+                        skills.mapIndexed { i, item -> if (i == index) text else item }
+                    )
+                    manualEditEpoch++
+                    editingSkillIndex = null
+                }
+            )
+        }
+    }
+
+    deletingSkillIndex?.let { index ->
+        val current = skills.getOrNull(index)
+        if (current != null) {
+            AlertDialog(
+                onDismissRequest = { deletingSkillIndex = null },
+                title = { Text("Hapus skill?") },
+                text = { Text("\"$current\" akan dihapus dari daftar skill ${account.label}.") },
+                confirmButton = {
+                    TextButton(
+                        onClick = {
+                            saveAgentSkills(
+                                context,
+                                account.id,
+                                skills.filterIndexed { i, _ -> i != index }
+                            )
+                            manualEditEpoch++
+                            deletingSkillIndex = null
+                        }
+                    ) {
+                        Text("Hapus", color = MuseColors.StatusDangerText)
                     }
-                ) {
-                    Text("Hapus", color = MuseColors.StatusDangerText)
+                },
+                dismissButton = {
+                    TextButton(onClick = { deletingSkillIndex = null }) {
+                        Text("Batal")
+                    }
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { deletingSkill = null }) {
-                    Text("Batal")
-                }
-            }
-        )
+            )
+        }
     }
 }
+
+@Composable
+private fun SkillEditDialog(
+    title: String,
+    initialText: String,
+    confirmLabel: String,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit
+) {
+    var text by remember(initialText) { mutableStateOf(initialText) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            OutlinedTextField(
+                value = text,
+                onValueChange = { text = it },
+                label = { Text("Nama skill dan keterangan singkat") },
+                singleLine = false,
+                modifier = Modifier.fillMaxWidth()
+            )
+        },
+        confirmButton = {
+            TextButton(
+                onClick = { onConfirm(text.trim()) },
+                enabled = text.isNotBlank()
+            ) {
+                Text(confirmLabel)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Batal")
+            }
+        }
+    )
+}
+
+private fun formatFilledAt(epochMs: Long): String =
+    SimpleDateFormat("d MMM yyyy HH.mm", Locale("id", "ID")).format(Date(epochMs))

@@ -2,16 +2,21 @@ package com.museai.container
 
 import android.annotation.SuppressLint
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
+import android.provider.MediaStore
+import android.util.Base64
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.MimeTypeMap
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.URLUtil
 import android.webkit.WebResourceError
@@ -23,6 +28,12 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Toast
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
+import java.net.URLDecoder
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -46,6 +57,12 @@ class MuseWebViewManager {
     // tidak reload tanpa henti, dan catat waktu reload terakhir untuk cooldown.
     private val loadRetryCounts = mutableMapOf<String, Int>()
     private val lastBlankReloadAt = mutableMapOf<String, Long>()
+    // Unduhan blob: sesi sekali pakai yang didaftarkan DownloadListener.
+    // Bridge hanya menerima chunk untuk id yang terdaftar di sini, jadi
+    // JavaScript halaman tidak bisa menulis file ke Download sembarangan.
+    private val pendingBlobDownloads = ConcurrentHashMap<String, PendingBlobDownload>()
+    private val activeBlobDownloads = ConcurrentHashMap<String, ActiveBlobDownload>()
+    @Volatile private var lastAppContext: Context? = null
 
     fun setAccountEventCallbacks(
         accountId: String,
@@ -110,6 +127,7 @@ class MuseWebViewManager {
         ) -> Boolean,
         forBackground: Boolean = false
     ): WebView {
+        lastAppContext = context.applicationContext
         progressCallbacks[account.id] = onProgressChanged
         usageCallbacks[account.id] = onUsageCaptured
         syncFailedCallbacks[account.id] = onUsageSyncFailed
@@ -266,14 +284,16 @@ class MuseWebViewManager {
                 }
             }
 
-            setDownloadListener { url, userAgent, contentDisposition, mimetype, _ ->
+            setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
                 enqueueDownload(
                     context = context,
+                    webView = this,
                     profileId = account.id,
                     url = url,
                     userAgent = userAgent,
                     contentDisposition = contentDisposition,
-                    mimeType = mimetype
+                    mimeType = mimetype,
+                    contentLength = contentLength
                 )
             }
         }
@@ -302,14 +322,20 @@ class MuseWebViewManager {
 
     private fun enqueueDownload(
         context: Context,
+        webView: WebView,
         profileId: String,
         url: String,
         userAgent: String,
         contentDisposition: String,
-        mimeType: String
+        mimeType: String,
+        contentLength: Long
     ) {
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase()
+        if (scheme == "blob") {
+            startBlobDownload(context, webView, profileId, url, contentDisposition, mimeType, contentLength)
+            return
+        }
         if (scheme != "https" && scheme != "http") {
             Toast.makeText(
                 context,
@@ -352,6 +378,431 @@ class MuseWebViewManager {
         }.onFailure {
             Toast.makeText(context, "Gagal memulai unduhan", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /**
+     * Unduhan blob: URL blob hanya hidup di konteks halaman, jadi isinya
+     * diambil JavaScript halaman itu sendiri (fetch + slice per chunk),
+     * dikirim base64 per potongan ke bridge, lalu ditulis bertahap ke
+     * folder Download. File utuh tidak pernah ditahan sebagai satu string
+     * base64 di memori.
+     */
+    private fun startBlobDownload(
+        context: Context,
+        webView: WebView,
+        profileId: String,
+        url: String,
+        contentDisposition: String,
+        mimeType: String,
+        contentLength: Long
+    ) {
+        if (contentLength > MAX_BLOB_DOWNLOAD_BYTES) {
+            Toast.makeText(
+                context,
+                "Unduhan terlalu besar (maks ${MAX_BLOB_DOWNLOAD_BYTES / (1024 * 1024)} MB).",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+        val downloadId = UUID.randomUUID().toString()
+        pendingBlobDownloads[downloadId] = PendingBlobDownload(
+            accountId = profileId,
+            suggestedName = fileNameFromContentDisposition(contentDisposition)
+                ?: URLUtil.guessFileName(url, contentDisposition, mimeType),
+            mimeType = mimeType,
+            expiresAtMs = System.currentTimeMillis() + BLOB_PENDING_TIMEOUT_MS
+        )
+        mainHandler.postDelayed({
+            pendingBlobDownloads.remove(downloadId)
+        }, BLOB_PENDING_TIMEOUT_MS)
+        webView.post {
+            webView.evaluateJavascript(
+                blobDownloadJs(downloadId, url, mimeType),
+                null
+            )
+        }
+    }
+
+    private fun blobDownloadJs(downloadId: String, blobUrl: String, fallbackMime: String): String {
+        val id = JSONObject.quote(downloadId)
+        val url = JSONObject.quote(blobUrl)
+        val mime = JSONObject.quote(fallbackMime)
+        return """
+            (function() {
+              var downloadId = $id;
+              var blobUrl = $url;
+              var fallbackMime = $mime;
+              function fail(message) {
+                try {
+                  window.MuseContainerBridge.onBlobDownloadError(downloadId, String(message || ''));
+                } catch (e) {}
+              }
+              async function run() {
+                try {
+                  var anchorName = '';
+                  var anchors = document.querySelectorAll('a[download]');
+                  for (var i = 0; i < anchors.length; i++) {
+                    if (anchors[i].href === blobUrl && anchors[i].getAttribute('download')) {
+                      anchorName = anchors[i].getAttribute('download');
+                      break;
+                    }
+                  }
+                  var response = await fetch(blobUrl);
+                  if (!response.ok) throw new Error('blob tidak bisa dibaca');
+                  var blob = await response.blob();
+                  var accepted = window.MuseContainerBridge.onBlobDownloadStart(
+                    downloadId, anchorName, blob.type || fallbackMime, blob.size
+                  );
+                  if (!accepted) return;
+                  var chunkSize = 192 * 1024;
+                  for (var offset = 0; offset < blob.size; offset += chunkSize) {
+                    var buffer = await blob.slice(offset, offset + chunkSize).arrayBuffer();
+                    var bytes = new Uint8Array(buffer);
+                    var binary = '';
+                    var step = 32 * 1024;
+                    for (var j = 0; j < bytes.length; j += step) {
+                      binary += String.fromCharCode.apply(null, bytes.subarray(j, j + step));
+                    }
+                    var ok = window.MuseContainerBridge.onBlobDownloadChunk(downloadId, btoa(binary));
+                    if (!ok) return;
+                  }
+                  window.MuseContainerBridge.onBlobDownloadFinish(downloadId);
+                } catch (e) {
+                  fail(e && e.message ? e.message : e);
+                }
+              }
+              run();
+            })();
+        """.trimIndent()
+    }
+
+    private fun handleBlobDownloadStart(
+        appContext: Context,
+        accountId: String,
+        downloadId: String,
+        anchorName: String,
+        mimeType: String,
+        sizeBytes: Int
+    ): Boolean {
+        val pending = pendingBlobDownloads.remove(downloadId) ?: return false
+        if (pending.accountId != accountId || System.currentTimeMillis() > pending.expiresAtMs) {
+            return false
+        }
+        if (sizeBytes < 0 || sizeBytes > MAX_BLOB_DOWNLOAD_BYTES) {
+            showToast(
+                appContext,
+                "Unduhan terlalu besar (maks ${MAX_BLOB_DOWNLOAD_BYTES / (1024 * 1024)} MB).",
+                long = true
+            )
+            return false
+        }
+        val effectiveMime = mimeType.trim().ifBlank { pending.mimeType.trim() }
+            .ifBlank { "application/octet-stream" }
+        val fileName = resolveBlobFileName(pending.suggestedName, anchorName, effectiveMime)
+        val destination = runCatching {
+            openDownloadDestination(appContext, fileName, effectiveMime)
+        }.getOrNull()
+        if (destination == null) {
+            showToast(appContext, "Gagal memulai unduhan $fileName")
+            return false
+        }
+        val session = ActiveBlobDownload(
+            accountId = accountId,
+            fileName = fileName,
+            mimeType = effectiveMime,
+            expectedBytes = sizeBytes.toLong(),
+            destination = destination
+        )
+        activeBlobDownloads[downloadId] = session
+        mainHandler.postDelayed({
+            val stale = activeBlobDownloads.remove(downloadId)
+            if (stale != null) {
+                abortBlobDownload(appContext, stale)
+                showToast(appContext, "Unduhan ${stale.fileName} gagal (waktu habis)", long = true)
+            }
+        }, BLOB_ACTIVE_TIMEOUT_MS)
+        showToast(appContext, "Mengunduh $fileName")
+        return true
+    }
+
+    private fun handleBlobDownloadChunk(
+        appContext: Context,
+        accountId: String,
+        downloadId: String,
+        base64Chunk: String
+    ): Boolean {
+        val session = activeBlobDownloads[downloadId] ?: return false
+        if (session.accountId != accountId) return false
+        if (base64Chunk.length > MAX_BLOB_CHUNK_BASE64_CHARS) {
+            failBlobDownload(appContext, downloadId, session, "potongan data terlalu besar")
+            return false
+        }
+        return synchronized(session) {
+            val decoded = runCatching { Base64.decode(base64Chunk, Base64.DEFAULT) }.getOrNull()
+            if (decoded == null) {
+                failBlobDownload(appContext, downloadId, session, "data unduhan rusak")
+                return@synchronized false
+            }
+            if (session.bytesWritten + decoded.size > MAX_BLOB_DOWNLOAD_BYTES ||
+                (session.expectedBytes > 0 && session.bytesWritten + decoded.size > session.expectedBytes)
+            ) {
+                failBlobDownload(appContext, downloadId, session, "ukuran melebihi batas")
+                return@synchronized false
+            }
+            runCatching {
+                session.destination.stream.write(decoded)
+                session.bytesWritten += decoded.size
+                true
+            }.getOrElse {
+                failBlobDownload(appContext, downloadId, session, "gagal menulis file")
+                false
+            }
+        }
+    }
+
+    private fun handleBlobDownloadFinish(
+        appContext: Context,
+        accountId: String,
+        downloadId: String
+    ) {
+        val session = activeBlobDownloads.remove(downloadId) ?: return
+        if (session.accountId != accountId) {
+            abortBlobDownload(appContext, session)
+            return
+        }
+        synchronized(session) {
+            if (session.expectedBytes > 0 && session.bytesWritten != session.expectedBytes) {
+                abortBlobDownload(appContext, session)
+                showToast(appContext, "Unduhan ${session.fileName} gagal (tidak lengkap)", long = true)
+                return
+            }
+            val published = runCatching {
+                session.destination.stream.flush()
+                session.destination.stream.close()
+                publishDownloadDestination(appContext, session.destination)
+                true
+            }.getOrDefault(false)
+            if (published) {
+                showToast(
+                    appContext,
+                    "Unduhan selesai: ${session.fileName} (${session.destination.label})",
+                    long = true
+                )
+            } else {
+                abortBlobDownload(appContext, session)
+                showToast(appContext, "Unduhan ${session.fileName} gagal disimpan", long = true)
+            }
+        }
+    }
+
+    private fun handleBlobDownloadError(
+        appContext: Context,
+        accountId: String,
+        downloadId: String
+    ) {
+        val pending = pendingBlobDownloads.remove(downloadId)
+        val session = activeBlobDownloads.remove(downloadId)
+        if (pending != null && pending.accountId != accountId) return
+        if (session != null && session.accountId != accountId) {
+            abortBlobDownload(appContext, session)
+            return
+        }
+        if (session != null) abortBlobDownload(appContext, session)
+        if (pending != null || session != null) {
+            showToast(appContext, "Unduhan gagal, coba lagi dari halamannya", long = true)
+        }
+    }
+
+    private fun failBlobDownload(
+        appContext: Context,
+        downloadId: String,
+        session: ActiveBlobDownload,
+        reason: String
+    ) {
+        activeBlobDownloads.remove(downloadId)
+        abortBlobDownload(appContext, session)
+        showToast(appContext, "Unduhan ${session.fileName} gagal ($reason)", long = true)
+    }
+
+    private fun abortBlobDownload(appContext: Context, session: ActiveBlobDownload) {
+        synchronized(session) {
+            runCatching { session.destination.stream.close() }
+            val dest = session.destination
+            if (dest.mediaUri != null) {
+                runCatching { appContext.contentResolver.delete(dest.mediaUri, null, null) }
+            }
+            if (dest.file != null) {
+                runCatching { dest.file.delete() }
+            }
+        }
+    }
+
+    private fun abortBlobDownloadsForAccount(appContext: Context?, accountId: String) {
+        pendingBlobDownloads.entries.removeAll { it.value.accountId == accountId }
+        val mine = activeBlobDownloads.entries.filter { it.value.accountId == accountId }
+        mine.forEach { (id, session) ->
+            activeBlobDownloads.remove(id)
+            if (appContext != null) {
+                abortBlobDownload(appContext, session)
+            } else {
+                synchronized(session) { runCatching { session.destination.stream.close() } }
+            }
+        }
+    }
+
+    private fun openDownloadDestination(
+        appContext: Context,
+        fileName: String,
+        mimeType: String
+    ): DownloadDestination {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+                put(MediaStore.Downloads.MIME_TYPE, mimeType)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = appContext.contentResolver.insert(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                values
+            )
+            if (uri != null) {
+                val stream = appContext.contentResolver.openOutputStream(uri, "w")
+                if (stream != null) {
+                    return DownloadDestination(stream, mediaUri = uri, label = "folder Download")
+                }
+                runCatching { appContext.contentResolver.delete(uri, null, null) }
+            }
+        }
+        // Android lama / MediaStore gagal: folder Download publik bila bisa
+        // ditulis, kalau tidak folder Download khusus aplikasi.
+        val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+        val candidates = listOfNotNull(
+            publicDir,
+            appContext.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS),
+            File(appContext.filesDir, Environment.DIRECTORY_DOWNLOADS)
+        )
+        for (dir in candidates) {
+            val file = runCatching {
+                if (!dir.exists()) dir.mkdirs()
+                uniqueFile(dir, fileName)
+            }.getOrNull() ?: continue
+            val stream = runCatching { FileOutputStream(file) }.getOrNull() ?: continue
+            val label = if (dir == publicDir) "folder Download" else "folder Download aplikasi"
+            return DownloadDestination(stream, file = file, label = label)
+        }
+        throw IllegalStateException("Tidak ada folder unduhan yang bisa ditulis")
+    }
+
+    private fun publishDownloadDestination(appContext: Context, destination: DownloadDestination) {
+        val uri = destination.mediaUri ?: return
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            appContext.contentResolver.update(uri, values, null, null)
+        }
+    }
+
+    private fun uniqueFile(dir: File, fileName: String): File {
+        var candidate = File(dir, fileName)
+        if (!candidate.exists()) return candidate
+        val dot = fileName.lastIndexOf('.')
+        val base = if (dot > 0) fileName.substring(0, dot) else fileName
+        val ext = if (dot > 0) fileName.substring(dot) else ""
+        var index = 1
+        while (candidate.exists()) {
+            candidate = File(dir, "$base ($index)$ext")
+            index++
+        }
+        return candidate
+    }
+
+    private fun fileNameFromContentDisposition(contentDisposition: String?): String? {
+        if (contentDisposition.isNullOrBlank()) return null
+        val star = Regex("""filename\*\s*=\s*(?:UTF-8'')?([^;]+)""", RegexOption.IGNORE_CASE)
+            .find(contentDisposition)?.groupValues?.getOrNull(1)?.trim()?.trim('"')
+        if (!star.isNullOrBlank()) {
+            return runCatching { URLDecoder.decode(star, "UTF-8") }.getOrDefault(star)
+        }
+        return Regex("""filename\s*=\s*"?([^";]+)"?""", RegexOption.IGNORE_CASE)
+            .find(contentDisposition)?.groupValues?.getOrNull(1)?.trim()
+    }
+
+    private fun resolveBlobFileName(
+        suggestedName: String?,
+        anchorName: String?,
+        mimeType: String
+    ): String {
+        val extension = extensionForMime(mimeType)
+        val generic = setOf("downloadfile", "blob", "download", "unnamed", "file")
+        val candidates = listOf(anchorName, suggestedName)
+        var chosen: String? = null
+        for (candidate in candidates) {
+            val clean = sanitizeFileName(candidate)
+            if (clean.isBlank()) continue
+            val base = clean.substringBeforeLast('.', clean).lowercase()
+            if (base in generic) continue
+            chosen = clean
+            break
+        }
+        var name = chosen ?: "unduhan-${System.currentTimeMillis()}"
+        val currentExt = name.substringAfterLast('.', "").lowercase()
+        if (extension != null && (currentExt.isBlank() || currentExt == "bin")) {
+            name = if (currentExt.isBlank()) "$name.$extension"
+            else name.substringBeforeLast('.') + "." + extension
+        }
+        return name.take(180)
+    }
+
+    private fun sanitizeFileName(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val leaf = raw.trim().replace('\\', '/').substringAfterLast('/')
+        return leaf
+            .replace(Regex("[\\u0000-\\u001F\\u007F<>:\"/\\\\|?*]"), "_")
+            .trim()
+            .trim('.')
+    }
+
+    private fun extensionForMime(mimeType: String): String? {
+        val mime = mimeType.substringBefore(';').trim().lowercase()
+        if (mime == "application/vnd.android.package-archive") return "apk"
+        if (mime.isBlank() || mime == "application/octet-stream") return null
+        return MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
+    }
+
+    private fun showToast(appContext: Context, message: String, long: Boolean = false) {
+        mainHandler.post {
+            Toast.makeText(
+                appContext,
+                message,
+                if (long) Toast.LENGTH_LONG else Toast.LENGTH_SHORT
+            ).show()
+        }
+    }
+
+    private data class PendingBlobDownload(
+        val accountId: String,
+        val suggestedName: String?,
+        val mimeType: String,
+        val expiresAtMs: Long
+    )
+
+    private class DownloadDestination(
+        val stream: OutputStream,
+        val mediaUri: Uri? = null,
+        val file: File? = null,
+        val label: String
+    )
+
+    private class ActiveBlobDownload(
+        val accountId: String,
+        val fileName: String,
+        val mimeType: String,
+        val expectedBytes: Long,
+        val destination: DownloadDestination
+    ) {
+        var bytesWritten: Long = 0L
     }
 
     /**
@@ -550,6 +1001,7 @@ class MuseWebViewManager {
     }
 
     fun destroyWebView(profileId: String, clearCache: Boolean = true) {
+        abortBlobDownloadsForAccount(lastAppContext, profileId)
         loadRetryCounts.remove(profileId)
         progressCallbacks.remove(profileId)
         usageCallbacks.remove(profileId)
@@ -630,6 +1082,30 @@ class MuseWebViewManager {
         @JavascriptInterface
         fun onUrlChanged(url: String) {
             saveLastMuseUrl(appContext, accountId, url)
+        }
+
+        @JavascriptInterface
+        fun onBlobDownloadStart(
+            downloadId: String,
+            anchorName: String,
+            mimeType: String,
+            sizeBytes: Int
+        ): Boolean = handleBlobDownloadStart(
+            appContext, accountId, downloadId, anchorName, mimeType, sizeBytes
+        )
+
+        @JavascriptInterface
+        fun onBlobDownloadChunk(downloadId: String, base64Chunk: String): Boolean =
+            handleBlobDownloadChunk(appContext, accountId, downloadId, base64Chunk)
+
+        @JavascriptInterface
+        fun onBlobDownloadFinish(downloadId: String) {
+            handleBlobDownloadFinish(appContext, accountId, downloadId)
+        }
+
+        @JavascriptInterface
+        fun onBlobDownloadError(downloadId: String, message: String) {
+            handleBlobDownloadError(appContext, accountId, downloadId)
         }
         @JavascriptInterface
         fun onUsageParsed(jsonPayload: String, isManual: Boolean) {
@@ -719,6 +1195,10 @@ class MuseWebViewManager {
         private const val LOAD_RETRY_DELAY_MS = 1_500L
         private const val BLANK_CHECK_DELAY_MS = 2_500L
         private const val BLANK_RELOAD_COOLDOWN_MS = 15_000L
+        private const val MAX_BLOB_DOWNLOAD_BYTES = 50L * 1024L * 1024L
+        private const val MAX_BLOB_CHUNK_BASE64_CHARS = 1024 * 1024
+        private const val BLOB_PENDING_TIMEOUT_MS = 2 * 60 * 1000L
+        private const val BLOB_ACTIVE_TIMEOUT_MS = 5 * 60 * 1000L
 
         fun resolveInitialUrl(context: Context, account: MuseAccount): String {
             val saved = context.applicationContext

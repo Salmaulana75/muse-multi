@@ -62,6 +62,9 @@ class MuseWebViewManager {
     // JavaScript halaman tidak bisa menulis file ke Download sembarangan.
     private val pendingBlobDownloads = ConcurrentHashMap<String, PendingBlobDownload>()
     private val activeBlobDownloads = ConcurrentHashMap<String, ActiveBlobDownload>()
+    // WebView popup (target=_blank / window.open): ditahan di sini agar
+    // tidak di-GC sebelum unduhannya sempat terpicu, dibuang saat ditutup.
+    private val popupWebViews = mutableSetOf<WebView>()
     @Volatile private var lastAppContext: Context? = null
 
     fun setAccountEventCallbacks(
@@ -212,6 +215,10 @@ class MuseWebViewManager {
                 setSupportZoom(true)
                 builtInZoomControls = true
                 displayZoomControls = false
+                // target=_blank / window.open ditangani onCreateWindow agar
+                // unduhan dari window baru tetap masuk DownloadListener.
+                setSupportMultipleWindows(true)
+                javaScriptCanOpenWindowsAutomatically = true
             }
 
             addJavascriptInterface(MuseUsageBridge(context.applicationContext, account.id), "MuseContainerBridge")
@@ -225,6 +232,23 @@ class MuseWebViewManager {
                     val scheme = uri.scheme?.lowercase() ?: return false
                     if (scheme == "https" || scheme == "http") {
                         return false
+                    }
+                    // Navigasi blob:/data: (anchor tanpa atribut download,
+                    // atau unduhan yang tidak memicu DownloadListener):
+                    // jangan dilempar ke intent eksternal yang pasti gagal,
+                    // tangani sebagai unduhan langsung di aplikasi.
+                    if ((scheme == "blob" || scheme == "data") && view != null) {
+                        enqueueDownload(
+                            context = context,
+                            webView = view,
+                            profileId = account.id,
+                            url = uri.toString(),
+                            userAgent = view.settings.userAgentString ?: "",
+                            contentDisposition = "",
+                            mimeType = "",
+                            contentLength = -1L
+                        )
+                        return true
                     }
                     runCatching {
                         context.startActivity(Intent(Intent.ACTION_VIEW, uri))
@@ -282,6 +306,32 @@ class MuseWebViewManager {
                     }
                     return onShowFileChooser(filePathCallback, fileChooserParams)
                 }
+
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: android.os.Message?
+                ): Boolean {
+                    val parent = view ?: return false
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport
+                        ?: return false
+                    // Window baru (target=_blank): buat WebView anak seprofil
+                    // dengan DownloadListener sendiri, jadi unduhan dari
+                    // window itu tidak hilang. Halaman biasa diteruskan ke
+                    // WebView utama lalu popup ditutup.
+                    val popup = createPopupWebView(context, account, parent)
+                    transport.webView = popup
+                    resultMsg.sendToTarget()
+                    return true
+                }
+
+                override fun onCloseWindow(window: WebView?) {
+                    if (window != null) {
+                        popupWebViews.remove(window)
+                        runCatching { window.destroy() }
+                    }
+                }
             }
 
             setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
@@ -320,6 +370,71 @@ class MuseWebViewManager {
         profile.cookieManager.setAcceptThirdPartyCookies(webView, true)
     }
 
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun createPopupWebView(
+        context: Context,
+        account: MuseAccount,
+        parent: WebView
+    ): WebView {
+        val popup = WebView(context)
+        configureIsolatedProfile(popup, account.id)
+        popup.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            allowFileAccess = true
+            allowContentAccess = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+        }
+        popup.addJavascriptInterface(
+            MuseUsageBridge(context.applicationContext, account.id),
+            "MuseContainerBridge"
+        )
+        popup.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val uri = request?.url ?: return false
+                val scheme = uri.scheme?.lowercase() ?: return false
+                if ((scheme == "blob" || scheme == "data") && view != null) {
+                    enqueueDownload(
+                        context, view, account.id, uri.toString(),
+                        view.settings.userAgentString ?: "", "", "", -1L
+                    )
+                    closePopup(popup)
+                    return true
+                }
+                if (scheme == "https" || scheme == "http") {
+                    // Halaman biasa: buka di WebView utama profil ini.
+                    parent.post { parent.loadUrl(uri.toString()) }
+                    closePopup(popup)
+                    return true
+                }
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, uri)) }
+                closePopup(popup)
+                return true
+            }
+        }
+        popup.setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
+            enqueueDownload(
+                context, popup, account.id, url, userAgent,
+                contentDisposition, mimetype, contentLength
+            )
+            closePopup(popup)
+        }
+        popupWebViews.add(popup)
+        // Jaring pengaman: popup yang tidak pernah navigasi/unduh dibuang.
+        mainHandler.postDelayed({ closePopup(popup) }, 60_000L)
+        return popup
+    }
+
+    private fun closePopup(popup: WebView) {
+        if (popupWebViews.remove(popup)) {
+            mainHandler.post { runCatching { popup.destroy() } }
+        }
+    }
+
     private fun enqueueDownload(
         context: Context,
         webView: WebView,
@@ -336,6 +451,10 @@ class MuseWebViewManager {
             startBlobDownload(context, webView, profileId, url, contentDisposition, mimeType, contentLength)
             return
         }
+        if (scheme == "data") {
+            saveDataUrlDownload(context, url, contentDisposition, mimeType)
+            return
+        }
         if (scheme != "https" && scheme != "http") {
             Toast.makeText(
                 context,
@@ -346,7 +465,12 @@ class MuseWebViewManager {
         }
 
         runCatching {
-            val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+            val fileName = resolveBlobFileName(
+                fileNameFromContentDisposition(contentDisposition)
+                    ?: URLUtil.guessFileName(url, contentDisposition, mimeType),
+                null,
+                mimeType
+            )
             val cookie = if (isMultiProfileSupported) {
                 runCatching { ProfileStore.getInstance().getProfile(profileId) }
                     .getOrNull()
@@ -378,6 +502,74 @@ class MuseWebViewManager {
         }.onFailure {
             Toast.makeText(context, "Gagal memulai unduhan", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /**
+     * Unduhan data: URL (anchor download berisi data base64/teks).
+     * Ditulis di thread latar ke folder Download yang sama dengan blob.
+     */
+    private fun saveDataUrlDownload(
+        context: Context,
+        url: String,
+        contentDisposition: String,
+        mimeType: String
+    ) {
+        val appContext = context.applicationContext
+        Thread {
+            runCatching {
+                val comma = url.indexOf(',')
+                require(comma > 0) { "data URL tidak valid" }
+                val header = url.substring(5, comma)
+                val payload = url.substring(comma + 1)
+                val isBase64 = header.endsWith(";base64", ignoreCase = true)
+                val dataMime = header.removeSuffix(";base64")
+                    .substringBefore(';').trim()
+                    .ifBlank { mimeType.trim() }
+                    .ifBlank { "application/octet-stream" }
+                val approxBytes = if (isBase64) payload.length.toLong() * 3 / 4
+                    else payload.length.toLong()
+                require(approxBytes <= MAX_BLOB_DOWNLOAD_BYTES) { "terlalu besar" }
+                val bytes = if (isBase64) {
+                    Base64.decode(payload, Base64.DEFAULT)
+                } else {
+                    URLDecoder.decode(payload, "UTF-8").toByteArray(Charsets.UTF_8)
+                }
+                require(bytes.size.toLong() <= MAX_BLOB_DOWNLOAD_BYTES) { "terlalu besar" }
+                val fileName = resolveBlobFileName(
+                    fileNameFromContentDisposition(contentDisposition),
+                    null,
+                    dataMime
+                )
+                val destination = openDownloadDestination(appContext, fileName, dataMime)
+                try {
+                    destination.stream.write(bytes)
+                    destination.stream.flush()
+                    destination.stream.close()
+                    publishDownloadDestination(appContext, destination)
+                } catch (e: Exception) {
+                    runCatching { destination.stream.close() }
+                    if (destination.mediaUri != null) {
+                        runCatching {
+                            appContext.contentResolver.delete(destination.mediaUri, null, null)
+                        }
+                    }
+                    destination.file?.let { runCatching { it.delete() } }
+                    throw e
+                }
+                showToast(
+                    appContext,
+                    "Unduhan selesai: $fileName (${destination.label})",
+                    long = true
+                )
+            }.onFailure { error ->
+                val message = if (error.message == "terlalu besar") {
+                    "Unduhan terlalu besar (maks 1 GB)."
+                } else {
+                    "Gagal memulai unduhan"
+                }
+                showToast(appContext, message, long = true)
+            }
+        }.start()
     }
 
     /**

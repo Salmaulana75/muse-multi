@@ -950,6 +950,14 @@ private fun FloatingAccountBubble(
         offsetY.coerceIn(minY, maxY)
     }
     val activeAccount = accounts.firstOrNull { it.id == activeAccountId }
+    // Penanda persetujuan menunggu: memakai hitungan approval per akun
+    // yang sudah dideteksi aplikasi (pendingApprovalsCount). Ini hanya
+    // penanda visual; pengguna tetap menyetujui sendiri di chat akun itu.
+    val accountsWaitingApproval = accounts.count { it.pendingApprovalsCount > 0 }
+    val sortedAccounts = accounts.sortedWith(
+        compareByDescending<MuseAccount> { it.pendingApprovalsCount > 0 }
+            .thenByDescending { it.pendingApprovalsCount }
+    )
 
     if (expanded) {
         // Ketuk di luar panel untuk menutup pemilih akun.
@@ -991,11 +999,16 @@ private fun FloatingAccountBubble(
                         .heightIn(max = 300.dp)
                         .verticalScroll(rememberScrollState())
                 ) {
-                    accounts.forEach { account ->
+                    sortedAccounts.forEach { account ->
                         val isActive = account.id == activeAccountId
+                        val waitingApproval = account.pendingApprovalsCount > 0
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .background(
+                                    if (waitingApproval) MuseColors.StatusDangerBg
+                                    else Color.Transparent
+                                )
                                 .clickable {
                                     expanded = false
                                     onOpenAccount(account)
@@ -1020,10 +1033,34 @@ private fun FloatingAccountBubble(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = if (isActive) "Akun aktif terakhir" else "Ketuk untuk pindah",
-                                    style = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp),
-                                    color = MuseColors.TextSecondary,
+                                    text = when {
+                                        waitingApproval ->
+                                            "Menunggu persetujuan (${account.pendingApprovalsCount})"
+                                        isActive -> "Akun aktif terakhir"
+                                        else -> "Ketuk untuk pindah"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontSize = 11.sp,
+                                        fontWeight = if (waitingApproval) {
+                                            FontWeight.Bold
+                                        } else {
+                                            FontWeight.Normal
+                                        }
+                                    ),
+                                    color = if (waitingApproval) {
+                                        MuseColors.StatusDangerText
+                                    } else {
+                                        MuseColors.TextSecondary
+                                    },
                                     maxLines = 1
+                                )
+                            }
+                            if (waitingApproval) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(10.dp)
+                                        .clip(CircleShape)
+                                        .background(MuseColors.StatusDanger)
                                 )
                             }
                             if (isActive) {
@@ -1124,6 +1161,31 @@ private fun FloatingAccountBubble(
                     tint = MuseColors.Accent,
                     modifier = Modifier.size(14.dp)
                 )
+            }
+            if (accountsWaitingApproval > 0) {
+                Surface(
+                    shape = CircleShape,
+                    color = MuseColors.StatusDanger,
+                    border = BorderStroke(2.dp, MuseColors.SurfaceWhite),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(22.dp)
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Text(
+                            text = if (accountsWaitingApproval > 9) {
+                                "9+"
+                            } else {
+                                accountsWaitingApproval.toString()
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color.White
+                        )
+                    }
+                }
             }
         }
     }

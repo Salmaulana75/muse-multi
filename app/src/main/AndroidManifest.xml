@@ -5,25 +5,6 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
-    <!-- Agar aplikasi bisa melihat browser terpasang (Light Browser)
-         untuk mengarahkan unduhan http/https ke sana. -->
-    <queries>
-        <package android:name="online.lightbrowser" />
-        <package android:name="com.lightbrowser.app" />
-        <package android:name="com.lightbrowser.browser" />
-        <package android:name="io.mobitech.browser" />
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <category android:name="android.intent.category.BROWSABLE" />
-            <data android:scheme="https" />
-        </intent>
-        <intent>
-            <action android:name="android.intent.action.VIEW" />
-            <category android:name="android.intent.category.BROWSABLE" />
-            <data android:scheme="http" />
-        </intent>
-    </queries>
-
     <application
         android:allowBackup="true"
         android:hardwareAccelerated="true"

@@ -274,7 +274,7 @@ fun SettingsPage(
                         SettingsToggleRow(
                             icon = Icons.Rounded.Download,
                             title = "Unduhan lewat Light Browser",
-                            subtitle = "Unduhan http/https dibuka di Light Browser (atau browser lain bila tidak terpasang). File blob/data tetap diunduh di aplikasi, dan login/cookie akun tidak ikut ke browser lain",
+                            subtitle = "Unduhan http/https dari akun Muse dibuka di Light Browser bawaan aplikasi ini, lalu diunduh di sana. File blob/data tetap diunduh langsung di aplikasi",
                             checked = lightBrowserDownloadEnabled,
                             onCheckedChange = onToggleLightBrowserDownload
                         )

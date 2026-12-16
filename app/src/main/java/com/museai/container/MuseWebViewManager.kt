@@ -67,6 +67,20 @@ class MuseWebViewManager {
     private val popupWebViews = mutableSetOf<WebView>()
     @Volatile private var lastAppContext: Context? = null
 
+    // Light Browser bawaan aplikasi: satu WebView dengan profil
+    // terpisah dari profil Muse mana pun (cookie/sesi tidak dicampur).
+    private var lightBrowserWebView: WebView? = null
+    private var lightBrowserProgressCallback: ((Int) -> Unit)? = null
+    private var lightBrowserUrlCallback: ((String) -> Unit)? = null
+    private var lightBrowserRendererGoneCallback: (() -> Unit)? = null
+
+    /**
+     * Dipanggil saat unduhan http/https dari profil Muse harus dibuka
+     * di Light Browser bawaan aplikasi (toggle pengaturan aktif).
+     * Diisi MainActivity untuk pindah ke tab Light Browser.
+     */
+    var onOpenInLightBrowser: ((String) -> Unit)? = null
+
     fun setAccountEventCallbacks(
         accountId: String,
         onIdentityDetected: (String) -> Unit,
@@ -326,7 +340,7 @@ class MuseWebViewManager {
                     // dengan DownloadListener sendiri, jadi unduhan dari
                     // window itu tidak hilang. Halaman biasa diteruskan ke
                     // WebView utama lalu popup ditutup.
-                    val popup = createPopupWebView(context, account, parent)
+                    val popup = createPopupWebView(context, account.id, parent, fromLightBrowser = false)
                     transport.webView = popup
                     resultMsg.sendToTarget()
                     return true
@@ -379,11 +393,12 @@ class MuseWebViewManager {
     @SuppressLint("SetJavaScriptEnabled")
     private fun createPopupWebView(
         context: Context,
-        account: MuseAccount,
-        parent: WebView
+        profileId: String,
+        parent: WebView,
+        fromLightBrowser: Boolean
     ): WebView {
         val popup = WebView(context)
-        configureIsolatedProfile(popup, account.id)
+        configureIsolatedProfile(popup, profileId)
         popup.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
@@ -393,7 +408,7 @@ class MuseWebViewManager {
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
         popup.addJavascriptInterface(
-            MuseUsageBridge(context.applicationContext, account.id),
+            MuseUsageBridge(context.applicationContext, profileId),
             "MuseContainerBridge"
         )
         popup.webViewClient = object : WebViewClient() {
@@ -405,15 +420,16 @@ class MuseWebViewManager {
                 val scheme = uri.scheme?.lowercase() ?: return false
                 if ((scheme == "blob" || scheme == "data") && view != null) {
                     enqueueDownload(
-                        context, view, account.id, uri.toString(),
+                        context, view, profileId, uri.toString(),
                         view.settings.userAgentString ?: "", "", "", -1L,
-                        sourcePopup = popup
+                        sourcePopup = popup,
+                        fromLightBrowser = fromLightBrowser
                     )
                     if (scheme != "blob") closePopup(popup)
                     return true
                 }
                 if (scheme == "https" || scheme == "http") {
-                    // Halaman biasa: buka di WebView utama profil ini.
+                    // Halaman biasa: buka di WebView utama pemilik popup ini.
                     parent.post { parent.loadUrl(uri.toString()) }
                     closePopup(popup)
                     return true
@@ -428,9 +444,10 @@ class MuseWebViewManager {
             // JS fetch chunk-nya hidup di popup ini. Popup ditutup
             // saat unduhan selesai/gagal/kedaluwarsa.
             enqueueDownload(
-                context, popup, account.id, url, userAgent,
+                context, popup, profileId, url, userAgent,
                 contentDisposition, mimetype, contentLength,
-                sourcePopup = popup
+                sourcePopup = popup,
+                fromLightBrowser = fromLightBrowser
             )
             if (!url.startsWith("blob:", ignoreCase = true)) {
                 closePopup(popup)
@@ -464,17 +481,18 @@ class MuseWebViewManager {
         contentDisposition: String,
         mimeType: String,
         contentLength: Long,
-        sourcePopup: WebView? = null
+        sourcePopup: WebView? = null,
+        fromLightBrowser: Boolean = false
     ) {
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase()
         if (scheme == "blob") {
-            // Blob hanya hidup di konteks halaman ini, tidak bisa
-            // dilempar ke Light Browser/browser lain.
-            if (isLightBrowserDownloadEnabled(context)) {
+            // Blob hanya hidup di konteks halaman ini, jadi tetap
+            // diunduh langsung di aplikasi.
+            if (isLightBrowserDownloadEnabled(context) && !fromLightBrowser) {
                 Toast.makeText(
                     context,
-                    "File blob diunduh di aplikasi (tidak bisa ke Light Browser)",
+                    "File blob tetap diunduh langsung di aplikasi",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -485,10 +503,10 @@ class MuseWebViewManager {
             return
         }
         if (scheme == "data") {
-            if (isLightBrowserDownloadEnabled(context)) {
+            if (isLightBrowserDownloadEnabled(context) && !fromLightBrowser) {
                 Toast.makeText(
                     context,
-                    "File data diunduh di aplikasi (tidak bisa ke Light Browser)",
+                    "File data tetap diunduh langsung di aplikasi",
                     Toast.LENGTH_LONG
                 ).show()
             }
@@ -496,10 +514,23 @@ class MuseWebViewManager {
             return
         }
         if ((scheme == "https" || scheme == "http") &&
-            isLightBrowserDownloadEnabled(context) &&
-            openDownloadInExternalBrowser(context, uri)
+            !fromLightBrowser &&
+            isLightBrowserDownloadEnabled(context)
         ) {
-            return
+            // Buka di Light Browser bawaan aplikasi; unduhannya jalan
+            // di sana lewat jalur yang sama (fromLightBrowser = true,
+            // jadi tidak berputar). Bila UI belum siap, jatuh ke
+            // DownloadManager di bawah.
+            val handler = onOpenInLightBrowser
+            if (handler != null) {
+                handler(url)
+                Toast.makeText(
+                    context,
+                    "Membuka unduhan di Light Browser bawaan",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return
+            }
         }
         if (scheme != "https" && scheme != "http") {
             Toast.makeText(
@@ -548,80 +579,6 @@ class MuseWebViewManager {
         }.onFailure {
             Toast.makeText(context, "Gagal memulai unduhan", Toast.LENGTH_SHORT).show()
         }
-    }
-
-    /**
-     * Buka URL unduhan http/https di Light Browser bila terpasang,
-     * kalau tidak lewat chooser browser pengguna. Mengembalikan false
-     * bila tidak ada browser yang bisa dibuka, agar pemanggil jatuh
-     * kembali ke DownloadManager dalam aplikasi. Cookie sesi profil
-     * TIDAK ikut ke browser lain.
-     */
-    private fun openDownloadInExternalBrowser(context: Context, uri: Uri): Boolean {
-        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
-            addCategory(Intent.CATEGORY_BROWSABLE)
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val lightPackage = findLightBrowserPackage(context, viewIntent)
-        if (lightPackage != null) {
-            val targeted = Intent(viewIntent).setPackage(lightPackage)
-            if (runCatching { context.startActivity(targeted) }.isSuccess) {
-                Toast.makeText(
-                    context,
-                    "Membuka unduhan di Light Browser",
-                    Toast.LENGTH_SHORT
-                ).show()
-                return true
-            }
-        }
-        val chooser = Intent.createChooser(viewIntent, "Unduh lewat browser")
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        if (runCatching { context.startActivity(chooser) }.isSuccess) {
-            Toast.makeText(
-                context,
-                "Light Browser tidak ditemukan, pilih browser untuk unduh",
-                Toast.LENGTH_LONG
-            ).show()
-            return true
-        }
-        return false
-    }
-
-    /**
-     * Package Light Browser (lightbrowser.online) tidak terpublikasi
-     * resmi, jadi deteksi dari aplikasi browser terpasang: labelnya
-     * mengandung "Light Browser" atau package-nya mengandung
-     * "lightbrowser". Kandidat package dikenal dicek lebih dulu.
-     */
-    private fun findLightBrowserPackage(context: Context, viewIntent: Intent): String? {
-        val pm = context.packageManager
-        for (candidate in LIGHT_BROWSER_PACKAGE_CANDIDATES) {
-            val launchable = runCatching {
-                pm.getLaunchIntentForPackage(candidate) != null
-            }.getOrDefault(false)
-            if (launchable) return candidate
-        }
-        val handlers = runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.queryIntentActivities(
-                    viewIntent,
-                    android.content.pm.PackageManager.ResolveInfoFlags.of(
-                        android.content.pm.PackageManager.MATCH_ALL.toLong()
-                    )
-                )
-            } else {
-                @Suppress("DEPRECATION")
-                pm.queryIntentActivities(viewIntent, android.content.pm.PackageManager.MATCH_ALL)
-            }
-        }.getOrDefault(emptyList())
-        return handlers.firstOrNull { info ->
-            val pkg = info.activityInfo?.packageName ?: return@firstOrNull false
-            if (pkg == context.packageName) return@firstOrNull false
-            val label = runCatching { info.loadLabel(pm).toString() }
-                .getOrDefault("")
-            label.contains("light browser", ignoreCase = true) ||
-                pkg.contains("lightbrowser", ignoreCase = true)
-        }?.activityInfo?.packageName
     }
 
     /**
@@ -1181,6 +1138,287 @@ class MuseWebViewManager {
     }
 
     /**
+     * Light Browser bawaan aplikasi: browser ringan buatan kita di
+     * dalam APK (tanpa aset pihak lain), dengan profil WebView
+     * terpisah dari semua profil Muse. Unduhannya memakai jalur
+     * enqueueDownload yang sama (http/https, blob, data:, batas
+     * 1 GB, folder Download, toast) dengan fromLightBrowser = true
+     * agar tidak dialihkan lagi ke dirinya sendiri.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    fun getOrCreateLightBrowserWebView(
+        context: Context,
+        onProgressChanged: (Int) -> Unit,
+        onUrlChanged: (String) -> Unit,
+        onRendererGone: () -> Unit,
+        onShowFileChooser: (
+            filePathCallback: ValueCallback<Array<Uri>>,
+            fileChooserParams: WebChromeClient.FileChooserParams
+        ) -> Boolean
+    ): WebView {
+        lastAppContext = context.applicationContext
+        lightBrowserProgressCallback = onProgressChanged
+        lightBrowserUrlCallback = onUrlChanged
+        lightBrowserRendererGoneCallback = onRendererGone
+
+        lightBrowserWebView?.let { existing ->
+            (existing.parent as? ViewGroup)?.removeView(existing)
+            existing.post {
+                existing.resumeTimers()
+                existing.onResume()
+                existing.requestLayout()
+                existing.invalidate()
+                if (existing.url.isNullOrBlank() || existing.url == "about:blank") {
+                    existing.loadUrl(getLightBrowserSavedUrl(context))
+                }
+            }
+            return existing
+        }
+
+        if (isMultiProfileSupported) {
+            ProfileStore.getInstance().getOrCreateProfile(LIGHT_BROWSER_PROFILE_ID)
+        }
+
+        val webView = WebView(context).apply {
+            // Profil terpisah dipasang sebelum menyentuh settings/navigasi
+            // agar cookie Light Browser tidak campur sesi profil Muse.
+            configureIsolatedProfile(this, LIGHT_BROWSER_PROFILE_ID)
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            setLayerType(View.LAYER_TYPE_NONE, null)
+            overScrollMode = View.OVER_SCROLL_NEVER
+
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                databaseEnabled = true
+                cacheMode = WebSettings.LOAD_DEFAULT
+                allowFileAccess = false
+                allowContentAccess = true
+                mediaPlaybackRequiresUserGesture = true
+                mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
+                useWideViewPort = true
+                loadWithOverviewMode = true
+                setSupportZoom(true)
+                builtInZoomControls = true
+                displayZoomControls = false
+                setSupportMultipleWindows(true)
+                javaScriptCanOpenWindowsAutomatically = true
+            }
+
+            addJavascriptInterface(
+                MuseUsageBridge(context.applicationContext, LIGHT_BROWSER_PROFILE_ID),
+                "MuseContainerBridge"
+            )
+
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    val uri = request?.url ?: return false
+                    val scheme = uri.scheme?.lowercase() ?: return false
+                    if (scheme == "https" || scheme == "http") return false
+                    if ((scheme == "blob" || scheme == "data") && view != null) {
+                        enqueueDownload(
+                            context = context,
+                            webView = view,
+                            profileId = LIGHT_BROWSER_PROFILE_ID,
+                            url = uri.toString(),
+                            userAgent = view.settings.userAgentString ?: "",
+                            contentDisposition = "",
+                            mimeType = "",
+                            contentLength = -1L,
+                            fromLightBrowser = true
+                        )
+                        return true
+                    }
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri))
+                    }
+                    return true
+                }
+
+                override fun onPageStarted(view: WebView?, url: String?, favicon: android.graphics.Bitmap?) {
+                    super.onPageStarted(view, url, favicon)
+                    if (!url.isNullOrBlank()) lightBrowserUrlCallback?.invoke(url)
+                }
+
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    if (view != null && url?.startsWith("https://", ignoreCase = true) == true) {
+                        view.evaluateJavascript(BLOB_URL_KEEPALIVE_JS, null)
+                    }
+                    if (!url.isNullOrBlank() && url != "about:blank") {
+                        saveLightBrowserUrl(context, url)
+                        lightBrowserUrlCallback?.invoke(url)
+                    }
+                }
+
+                override fun onReceivedError(
+                    view: WebView?,
+                    request: WebResourceRequest?,
+                    error: WebResourceError?
+                ) {
+                    super.onReceivedError(view, request, error)
+                    if (request?.isForMainFrame == true) {
+                        Toast.makeText(
+                            context,
+                            "Gagal memuat halaman di Light Browser",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+
+                override fun onRenderProcessGone(
+                    view: WebView?,
+                    detail: RenderProcessGoneDetail?
+                ): Boolean {
+                    val callback = lightBrowserRendererGoneCallback
+                    destroyLightBrowserWebView(clearCache = false)
+                    callback?.invoke()
+                    return true
+                }
+            }
+
+            webChromeClient = object : WebChromeClient() {
+                override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                    lightBrowserProgressCallback?.invoke(newProgress)
+                }
+
+                override fun onShowFileChooser(
+                    webView: WebView?,
+                    filePathCallback: ValueCallback<Array<Uri>>?,
+                    fileChooserParams: FileChooserParams?
+                ): Boolean {
+                    if (filePathCallback == null || fileChooserParams == null) {
+                        return false
+                    }
+                    return onShowFileChooser(filePathCallback, fileChooserParams)
+                }
+
+                override fun onCreateWindow(
+                    view: WebView?,
+                    isDialog: Boolean,
+                    isUserGesture: Boolean,
+                    resultMsg: android.os.Message?
+                ): Boolean {
+                    val parent = view ?: return false
+                    val transport = resultMsg?.obj as? WebView.WebViewTransport
+                        ?: return false
+                    val popup = createPopupWebView(
+                        context, LIGHT_BROWSER_PROFILE_ID, parent,
+                        fromLightBrowser = true
+                    )
+                    transport.webView = popup
+                    resultMsg.sendToTarget()
+                    return true
+                }
+
+                override fun onCloseWindow(window: WebView?) {
+                    if (window != null) {
+                        popupWebViews.remove(window)
+                        runCatching { window.destroy() }
+                    }
+                }
+            }
+
+            setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
+                enqueueDownload(
+                    context = context,
+                    webView = this,
+                    profileId = LIGHT_BROWSER_PROFILE_ID,
+                    url = url,
+                    userAgent = userAgent,
+                    contentDisposition = contentDisposition,
+                    mimeType = mimetype,
+                    contentLength = contentLength,
+                    fromLightBrowser = true
+                )
+            }
+        }
+
+        lightBrowserWebView = webView
+        webView.loadUrl(getLightBrowserSavedUrl(context))
+        return webView
+    }
+
+    private fun getLightBrowserSavedUrl(context: Context): String {
+        val saved = context.applicationContext
+            .getSharedPreferences(PREFS_APP, Context.MODE_PRIVATE)
+            .getString(KEY_LIGHT_BROWSER_LAST_URL, null)
+            ?.trim()
+        return if (!saved.isNullOrBlank() &&
+            (saved.startsWith("https://") || saved.startsWith("http://"))
+        ) {
+            saved
+        } else {
+            LIGHT_BROWSER_HOME_URL
+        }
+    }
+
+    private fun saveLightBrowserUrl(context: Context, url: String) {
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return
+        context.applicationContext
+            .getSharedPreferences(PREFS_APP, Context.MODE_PRIVATE)
+            .edit()
+            .putString(KEY_LIGHT_BROWSER_LAST_URL, url)
+            .apply()
+    }
+
+    private fun destroyLightBrowserWebView(clearCache: Boolean) {
+        abortBlobDownloadsForAccount(lastAppContext, LIGHT_BROWSER_PROFILE_ID)
+        val webView = lightBrowserWebView ?: return
+        lightBrowserWebView = null
+        (webView.parent as? ViewGroup)?.removeView(webView)
+        webView.stopLoading()
+        webView.loadUrl("about:blank")
+        webView.clearHistory()
+        webView.clearFormData()
+        if (clearCache) {
+            webView.clearCache(true)
+        }
+        webView.removeAllViews()
+        webView.destroy()
+    }
+
+    /**
+     * Bersihkan data Light Browser bawaan saja (cookie, storage,
+     * cache, riwayat, alamat terakhir). Sesi profil Muse tidak
+     * disentuh: profilnya terpisah. Bila perangkat tidak mendukung
+     * multi-profile, cookie global TIDAK dihapus (itu akan me-logout
+     * profil Muse), hanya cache/riwayat WebView ini yang dibersihkan.
+     */
+    fun clearLightBrowserData(context: Context) {
+        lastAppContext = context.applicationContext
+        destroyLightBrowserWebView(clearCache = true)
+        context.applicationContext
+            .getSharedPreferences(PREFS_APP, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_LIGHT_BROWSER_LAST_URL)
+            .apply()
+        if (isMultiProfileSupported) {
+            val profileStore = ProfileStore.getInstance()
+            val profile = runCatching {
+                profileStore.getProfile(LIGHT_BROWSER_PROFILE_ID)
+            }.getOrNull()
+            if (profile != null) {
+                profile.cookieManager.removeAllCookies(null)
+                profile.cookieManager.flush()
+                profile.webStorage.deleteAllData()
+                runCatching { profileStore.deleteProfile(LIGHT_BROWSER_PROFILE_ID) }
+            }
+        }
+        Toast.makeText(
+            context,
+            "Data Light Browser dibersihkan",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    /**
      * Muat ulang WebView profil dari tombol refresh. Mengembalikan false
      * bila WebView-nya sudah tidak ada (mis. renderer mati) agar pemanggil
      * membuat ulang tampilannya. Cookie/sesi tidak disentuh.
@@ -1367,7 +1605,7 @@ class MuseWebViewManager {
     fun flushAllCookies() {
         if (isMultiProfileSupported) {
             val store = ProfileStore.getInstance()
-            cachedWebViews.keys.forEach { id ->
+            (cachedWebViews.keys + LIGHT_BROWSER_PROFILE_ID).forEach { id ->
                 runCatching { store.getProfile(id)?.cookieManager?.flush() }
             }
         } else {
@@ -1417,6 +1655,8 @@ class MuseWebViewManager {
     fun destroyAll() {
         val keys = cachedWebViews.keys.toList()
         keys.forEach { destroyWebView(it, clearCache = false) }
+        destroyLightBrowserWebView(clearCache = false)
+        popupWebViews.toList().forEach { closePopup(it) }
     }
 
     fun getSavedOrDefaultUrl(context: Context, account: MuseAccount): String =
@@ -1579,17 +1819,15 @@ class MuseWebViewManager {
         private const val BLOB_ACTIVE_TIMEOUT_MS = 30 * 60 * 1000L
         private const val PREFS_APP = "muse_app_prefs"
         private const val KEY_LIGHT_BROWSER_DOWNLOAD = "light_browser_download_enabled"
-        private val LIGHT_BROWSER_PACKAGE_CANDIDATES = listOf(
-            "online.lightbrowser",
-            "com.lightbrowser.app",
-            "com.lightbrowser.browser",
-            "io.mobitech.browser"
-        )
+        private const val KEY_LIGHT_BROWSER_LAST_URL = "light_browser_last_url"
+        const val LIGHT_BROWSER_PROFILE_ID = "light-browser-built-in"
+        const val LIGHT_BROWSER_HOME_URL = "https://duckduckgo.com/"
 
         /**
          * Default ON: pengguna secara eksplisit meminta unduhan
-         * http/https dilempar ke Light Browser. Bisa dimatikan di
-         * Pengaturan; blob/data tetap selalu di dalam aplikasi.
+         * http/https dibuka di Light Browser bawaan aplikasi.
+         * Bisa dimatikan di Pengaturan; blob/data tetap selalu
+         * diunduh langsung di aplikasi.
          */
         fun isLightBrowserDownloadEnabled(context: Context): Boolean =
             context.applicationContext

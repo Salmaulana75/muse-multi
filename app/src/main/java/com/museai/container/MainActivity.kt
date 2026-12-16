@@ -39,6 +39,7 @@ import com.museai.container.ui.AddAccountSheet
 import com.museai.container.ui.CardSoundEffects
 import com.museai.container.ui.DailyActivityPoint
 import com.museai.container.ui.GroupRoomPage
+import com.museai.container.ui.LightBrowserPage
 import com.museai.container.ui.HomeTab
 import com.museai.container.ui.HomeTelemetry
 import com.museai.container.ui.MuseAccount
@@ -125,6 +126,10 @@ class MainActivity : ComponentActivity() {
     private var cardSoundEnabled by mutableStateOf(true)
     private var backgroundMonitorEnabled by mutableStateOf(true)
     private var lightBrowserDownloadEnabled by mutableStateOf(true)
+    // URL unduhan http/https dari profil Muse yang harus dibuka di
+    // Light Browser bawaan; epoch memastikan URL sama tetap dimuat.
+    private var lightBrowserPendingUrl by mutableStateOf<String?>(null)
+    private var lightBrowserPendingEpoch by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -156,6 +161,18 @@ class MainActivity : ComponentActivity() {
         backgroundMonitorEnabled = appPrefs.getBoolean("bg_monitor_enabled", true)
         lightBrowserDownloadEnabled =
             MuseWebViewManager.isLightBrowserDownloadEnabled(this)
+        webViewManager.onOpenInLightBrowser = { url ->
+            runOnUiThread {
+                if (activeAccountId != null) {
+                    flushActiveSessionDuration()
+                    webViewManager.flushAllCookies()
+                    activeAccountId = null
+                }
+                lightBrowserPendingUrl = url
+                lightBrowserPendingEpoch++
+                selectedHomeTab = HomeTab.LIGHT_BROWSER
+            }
+        }
         CardSoundEffects.enabled = cardSoundEnabled
         MuseNotificationHelper.ensureChannels(this)
         requestNotificationPermissionIfNeeded()
@@ -240,6 +257,25 @@ class MainActivity : ComponentActivity() {
 
                     AccountSwitcherScreen(
                         accounts = accounts,
+                        lightBrowserContent = {
+                            LightBrowserPage(
+                                webViewFactory = { context, onProgressChanged, onUrlChanged, onRendererGone ->
+                                    webViewManager.getOrCreateLightBrowserWebView(
+                                        context = context,
+                                        onProgressChanged = onProgressChanged,
+                                        onUrlChanged = onUrlChanged,
+                                        onRendererGone = onRendererGone,
+                                        onShowFileChooser = ::launchFileChooser
+                                    )
+                                },
+                                pendingUrl = lightBrowserPendingUrl,
+                                pendingUrlEpoch = lightBrowserPendingEpoch,
+                                onPendingUrlConsumed = { lightBrowserPendingUrl = null },
+                                onClearData = {
+                                    webViewManager.clearLightBrowserData(this@MainActivity)
+                                }
+                            )
+                        },
                         groupRoomContent = {
                             GroupRoomPage(
                                 room = groupRoom,
@@ -923,6 +959,7 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        webViewManager.onOpenInLightBrowser = null
         flushActiveSessionDuration()
         pendingFileCallback?.onReceiveValue(null)
         pendingFileCallback = null

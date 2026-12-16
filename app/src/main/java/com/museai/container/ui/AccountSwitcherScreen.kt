@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.Memory
@@ -118,6 +119,7 @@ private fun cardGradientColors(accentId: String): Pair<Color, Color> = when (Acc
 fun AccountSwitcherScreen(
     accounts: List<MuseAccount>,
     groupRoomContent: @Composable () -> Unit,
+    lightBrowserContent: @Composable () -> Unit = {},
     selectedHomeTab: HomeTab,
     selectedFilter: AccountFilter,
     telemetry: HomeTelemetry,
@@ -210,6 +212,8 @@ fun AccountSwitcherScreen(
                     )
 
                     HomeTab.GROUP_ROOM -> groupRoomContent()
+
+                    HomeTab.LIGHT_BROWSER -> lightBrowserContent()
 
                     HomeTab.SETTINGS -> SettingsPage(
                         installedVersion = installedVersion,
@@ -1593,7 +1597,7 @@ private fun EditorialBottomNavBar(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 18.dp, vertical = 10.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1634,6 +1638,12 @@ private fun EditorialBottomNavBar(
                 label = "Grup",
                 selected = selectedTab == HomeTab.GROUP_ROOM,
                 onClick = { onTabSelected(HomeTab.GROUP_ROOM) }
+            )
+            BottomNavIconItem(
+                icon = Icons.Rounded.Language,
+                label = "Light Browser",
+                selected = selectedTab == HomeTab.LIGHT_BROWSER,
+                onClick = { onTabSelected(HomeTab.LIGHT_BROWSER) }
             )
             BottomNavIconItem(
                 icon = Icons.Rounded.Settings,

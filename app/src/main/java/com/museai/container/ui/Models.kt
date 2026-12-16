@@ -18,6 +18,7 @@ enum class HomeTab(val label: String) {
     ACCOUNTS("Akun"),
     MONITOR("Monitor"),
     GROUP_ROOM("Grup"),
+    LIGHT_BROWSER("Light Browser"),
     SETTINGS("Pengaturan")
 }
 

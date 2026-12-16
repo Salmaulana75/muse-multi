@@ -216,8 +216,6 @@ fun AccountSwitcherScreen(
                     HomeTab.LIGHT_BROWSER -> lightBrowserContent()
 
                     HomeTab.SETTINGS -> SettingsPage(
-                        accounts = accounts,
-                        onOpenAccount = onOpenAccount,
                         installedVersion = installedVersion,
                         availableUpdate = availableUpdate,
                         isCheckingUpdate = isCheckingUpdate,

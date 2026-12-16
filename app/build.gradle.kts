@@ -49,7 +49,7 @@ android {
         applicationId = "com.peraja.musemulti"
         minSdk = 26
         targetSdk = 34
-        versionCode = 13
+        versionCode = 14
         versionName = "1.4.0"
 
         buildConfigField("String", "SPACE_MASK_HEX", "\"$spaceMaskHex\"")

@@ -13,6 +13,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.verticalScroll
@@ -938,7 +939,6 @@ private fun FloatingAccountBubble(
     var offsetX by rememberSaveable { mutableFloatStateOf(-1f) }
     var offsetY by rememberSaveable { mutableFloatStateOf(-1f) }
     var expanded by remember { mutableStateOf(false) }
-    var dragDistancePx by remember { mutableFloatStateOf(0f) }
     var snapJob by remember { mutableStateOf<Job?>(null) }
 
     // Posisi awal: tepi kanan, sekitar tengah area chat. Posisi tersimpan
@@ -1093,11 +1093,22 @@ private fun FloatingAccountBubble(
         modifier = Modifier
             .offset { IntOffset(currentX.toInt(), currentY.toInt()) }
             .size(56.dp)
+            // Ketukan ditangani detector terpisah: detectDragGestures baru
+            // aktif setelah gerakan melewati touch slop, jadi ketukan biasa
+            // tidak pernah sampai ke onDragEnd dan panel tidak terbuka.
+            // detectTapGestures batal sendiri bila jari bergerak jadi drag.
+            .pointerInput(Unit) {
+                detectTapGestures(
+                    onTap = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        expanded = !expanded
+                    }
+                )
+            }
             .pointerInput(minX, maxX, minY, maxY) {
                 detectDragGestures(
                     onDragStart = {
                         snapJob?.cancel()
-                        dragDistancePx = 0f
                         // Baca dari state langsung (bukan currentX/currentY
                         // hasil komposisi) agar tidak basi di pointerInput.
                         offsetX = if (offsetX < 0f) maxX else offsetX.coerceIn(minX, maxX)
@@ -1108,25 +1119,21 @@ private fun FloatingAccountBubble(
                         }
                     },
                     onDragEnd = {
-                        if (dragDistancePx < with(density) { 10.dp.toPx() }) {
-                            // Ketukan: buka/tutup pemilih akun.
-                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            expanded = !expanded
+                        // Ketukan ditangani detectTapGestures terpisah di
+                        // atas; drag yang sampai sini selalu berakhir snap
+                        // ke tepi kiri/kanan terdekat.
+                        val targetX = if (offsetX + bubbleSizePx / 2f < containerWidthPx / 2f) {
+                            minX
                         } else {
-                            // Snap ke tepi kiri/kanan terdekat.
-                            val targetX = if (offsetX + bubbleSizePx / 2f < containerWidthPx / 2f) {
-                                minX
-                            } else {
-                                maxX
-                            }
-                            val startX = offsetX
-                            snapJob = scope.launch {
-                                animate(
-                                    initialValue = startX,
-                                    targetValue = targetX,
-                                    animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
-                                ) { value, _ -> offsetX = value }
-                            }
+                            maxX
+                        }
+                        val startX = offsetX
+                        snapJob = scope.launch {
+                            animate(
+                                initialValue = startX,
+                                targetValue = targetX,
+                                animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+                            ) { value, _ -> offsetX = value }
                         }
                     },
                     onDragCancel = {
@@ -1135,8 +1142,6 @@ private fun FloatingAccountBubble(
                     },
                     onDrag = { change, dragAmount ->
                         change.consume()
-                        dragDistancePx += kotlin.math.abs(dragAmount.x) +
-                            kotlin.math.abs(dragAmount.y)
                         offsetX = (offsetX + dragAmount.x).coerceIn(minX, maxX)
                         offsetY = (offsetY + dragAmount.y).coerceIn(minY, maxY)
                     }

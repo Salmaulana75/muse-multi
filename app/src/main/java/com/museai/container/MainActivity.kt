@@ -124,6 +124,7 @@ class MainActivity : ComponentActivity() {
     private var downloadedApkFile by mutableStateOf<File?>(null)
     private var cardSoundEnabled by mutableStateOf(true)
     private var backgroundMonitorEnabled by mutableStateOf(true)
+    private var lightBrowserDownloadEnabled by mutableStateOf(true)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -153,6 +154,8 @@ class MainActivity : ComponentActivity() {
         val appPrefs = getSharedPreferences("muse_app_prefs", MODE_PRIVATE)
         cardSoundEnabled = appPrefs.getBoolean("card_sound_enabled", true)
         backgroundMonitorEnabled = appPrefs.getBoolean("bg_monitor_enabled", true)
+        lightBrowserDownloadEnabled =
+            MuseWebViewManager.isLightBrowserDownloadEnabled(this)
         CardSoundEffects.enabled = cardSoundEnabled
         MuseNotificationHelper.ensureChannels(this)
         requestNotificationPermissionIfNeeded()
@@ -296,6 +299,7 @@ class MainActivity : ComponentActivity() {
                         hasDownloadedApk = downloadedApkFile?.exists() == true,
                         cardSoundEnabled = cardSoundEnabled,
                         backgroundMonitorEnabled = backgroundMonitorEnabled,
+                        lightBrowserDownloadEnabled = lightBrowserDownloadEnabled,
                         onCheckUpdateClick = { checkForAppUpdate(manual = true) },
                         onOpenUpdateDialog = { showUpdateDialog = true },
                         onDismissUpdateDialog = {
@@ -317,6 +321,12 @@ class MainActivity : ComponentActivity() {
                             } else {
                                 webViewManager.resumeAllWarmWebViews()
                             }
+                        },
+                        onToggleLightBrowserDownload = { enabled ->
+                            lightBrowserDownloadEnabled = enabled
+                            MuseWebViewManager.setLightBrowserDownloadEnabled(
+                                this@MainActivity, enabled
+                            )
                         }
                     )
 

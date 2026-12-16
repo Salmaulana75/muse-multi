@@ -258,6 +258,12 @@ class MuseWebViewManager {
 
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
+                    if (view != null && url?.startsWith("https://", ignoreCase = true) == true) {
+                        // Tahan revokeObjectURL sesaat: halaman sering
+                        // mencabut blob URL tepat setelah klik unduh,
+                        // sebelum JS unduhan sempat fetch isinya.
+                        view.evaluateJavascript(BLOB_URL_KEEPALIVE_JS, null)
+                    }
                     if (view != null && url?.contains("muse.ai", ignoreCase = true) == true) {
                         loadRetryCounts.remove(account.id)
                         saveLastMuseUrl(context, account.id, url)
@@ -400,9 +406,10 @@ class MuseWebViewManager {
                 if ((scheme == "blob" || scheme == "data") && view != null) {
                     enqueueDownload(
                         context, view, account.id, uri.toString(),
-                        view.settings.userAgentString ?: "", "", "", -1L
+                        view.settings.userAgentString ?: "", "", "", -1L,
+                        sourcePopup = popup
                     )
-                    closePopup(popup)
+                    if (scheme != "blob") closePopup(popup)
                     return true
                 }
                 if (scheme == "https" || scheme == "http") {
@@ -417,15 +424,28 @@ class MuseWebViewManager {
             }
         }
         popup.setDownloadListener { url, userAgent, contentDisposition, mimetype, contentLength ->
+            // Unduhan blob dari popup: popup JANGAN ditutup sekarang,
+            // JS fetch chunk-nya hidup di popup ini. Popup ditutup
+            // saat unduhan selesai/gagal/kedaluwarsa.
             enqueueDownload(
                 context, popup, account.id, url, userAgent,
-                contentDisposition, mimetype, contentLength
+                contentDisposition, mimetype, contentLength,
+                sourcePopup = popup
             )
-            closePopup(popup)
+            if (!url.startsWith("blob:", ignoreCase = true)) {
+                closePopup(popup)
+            }
         }
         popupWebViews.add(popup)
         // Jaring pengaman: popup yang tidak pernah navigasi/unduh dibuang.
-        mainHandler.postDelayed({ closePopup(popup) }, 60_000L)
+        // Popup yang sedang mengunduh blob TIDAK dibuang di sini;
+        // ia ditutup saat unduhannya selesai/gagal/kedaluwarsa.
+        mainHandler.postDelayed({
+            val busyWithBlob =
+                pendingBlobDownloads.values.any { it.sourcePopup === popup } ||
+                    activeBlobDownloads.values.any { it.sourcePopup === popup }
+            if (!busyWithBlob) closePopup(popup)
+        }, 60_000L)
         return popup
     }
 
@@ -443,16 +463,42 @@ class MuseWebViewManager {
         userAgent: String,
         contentDisposition: String,
         mimeType: String,
-        contentLength: Long
+        contentLength: Long,
+        sourcePopup: WebView? = null
     ) {
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase()
         if (scheme == "blob") {
-            startBlobDownload(context, webView, profileId, url, contentDisposition, mimeType, contentLength)
+            // Blob hanya hidup di konteks halaman ini, tidak bisa
+            // dilempar ke Light Browser/browser lain.
+            if (isLightBrowserDownloadEnabled(context)) {
+                Toast.makeText(
+                    context,
+                    "File blob diunduh di aplikasi (tidak bisa ke Light Browser)",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
+            startBlobDownload(
+                context, webView, profileId, url, contentDisposition,
+                mimeType, contentLength, sourcePopup
+            )
             return
         }
         if (scheme == "data") {
+            if (isLightBrowserDownloadEnabled(context)) {
+                Toast.makeText(
+                    context,
+                    "File data diunduh di aplikasi (tidak bisa ke Light Browser)",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
             saveDataUrlDownload(context, url, contentDisposition, mimeType)
+            return
+        }
+        if ((scheme == "https" || scheme == "http") &&
+            isLightBrowserDownloadEnabled(context) &&
+            openDownloadInExternalBrowser(context, uri)
+        ) {
             return
         }
         if (scheme != "https" && scheme != "http") {
@@ -502,6 +548,80 @@ class MuseWebViewManager {
         }.onFailure {
             Toast.makeText(context, "Gagal memulai unduhan", Toast.LENGTH_SHORT).show()
         }
+    }
+
+    /**
+     * Buka URL unduhan http/https di Light Browser bila terpasang,
+     * kalau tidak lewat chooser browser pengguna. Mengembalikan false
+     * bila tidak ada browser yang bisa dibuka, agar pemanggil jatuh
+     * kembali ke DownloadManager dalam aplikasi. Cookie sesi profil
+     * TIDAK ikut ke browser lain.
+     */
+    private fun openDownloadInExternalBrowser(context: Context, uri: Uri): Boolean {
+        val viewIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+            addCategory(Intent.CATEGORY_BROWSABLE)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val lightPackage = findLightBrowserPackage(context, viewIntent)
+        if (lightPackage != null) {
+            val targeted = Intent(viewIntent).setPackage(lightPackage)
+            if (runCatching { context.startActivity(targeted) }.isSuccess) {
+                Toast.makeText(
+                    context,
+                    "Membuka unduhan di Light Browser",
+                    Toast.LENGTH_SHORT
+                ).show()
+                return true
+            }
+        }
+        val chooser = Intent.createChooser(viewIntent, "Unduh lewat browser")
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (runCatching { context.startActivity(chooser) }.isSuccess) {
+            Toast.makeText(
+                context,
+                "Light Browser tidak ditemukan, pilih browser untuk unduh",
+                Toast.LENGTH_LONG
+            ).show()
+            return true
+        }
+        return false
+    }
+
+    /**
+     * Package Light Browser (lightbrowser.online) tidak terpublikasi
+     * resmi, jadi deteksi dari aplikasi browser terpasang: labelnya
+     * mengandung "Light Browser" atau package-nya mengandung
+     * "lightbrowser". Kandidat package dikenal dicek lebih dulu.
+     */
+    private fun findLightBrowserPackage(context: Context, viewIntent: Intent): String? {
+        val pm = context.packageManager
+        for (candidate in LIGHT_BROWSER_PACKAGE_CANDIDATES) {
+            val launchable = runCatching {
+                pm.getLaunchIntentForPackage(candidate) != null
+            }.getOrDefault(false)
+            if (launchable) return candidate
+        }
+        val handlers = runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                pm.queryIntentActivities(
+                    viewIntent,
+                    android.content.pm.PackageManager.ResolveInfoFlags.of(
+                        android.content.pm.PackageManager.MATCH_ALL.toLong()
+                    )
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                pm.queryIntentActivities(viewIntent, android.content.pm.PackageManager.MATCH_ALL)
+            }
+        }.getOrDefault(emptyList())
+        return handlers.firstOrNull { info ->
+            val pkg = info.activityInfo?.packageName ?: return@firstOrNull false
+            if (pkg == context.packageName) return@firstOrNull false
+            val label = runCatching { info.loadLabel(pm).toString() }
+                .getOrDefault("")
+            label.contains("light browser", ignoreCase = true) ||
+                pkg.contains("lightbrowser", ignoreCase = true)
+        }?.activityInfo?.packageName
     }
 
     /**
@@ -586,7 +706,8 @@ class MuseWebViewManager {
         url: String,
         contentDisposition: String,
         mimeType: String,
-        contentLength: Long
+        contentLength: Long,
+        sourcePopup: WebView? = null
     ) {
         if (contentLength > MAX_BLOB_DOWNLOAD_BYTES) {
             Toast.makeText(
@@ -602,12 +723,29 @@ class MuseWebViewManager {
             suggestedName = fileNameFromContentDisposition(contentDisposition)
                 ?: URLUtil.guessFileName(url, contentDisposition, mimeType),
             mimeType = mimeType,
-            expiresAtMs = System.currentTimeMillis() + BLOB_PENDING_TIMEOUT_MS
+            expiresAtMs = System.currentTimeMillis() + BLOB_PENDING_TIMEOUT_MS,
+            sourcePopup = sourcePopup
         )
         mainHandler.postDelayed({
-            pendingBlobDownloads.remove(downloadId)
+            // Sesi yang tidak pernah mulai jangan hilang diam-diam:
+            // beri tahu pengguna dan tutup popup sumbernya.
+            val expired = pendingBlobDownloads.remove(downloadId)
+            if (expired != null) {
+                expired.sourcePopup?.let { closePopup(it) }
+                showToast(
+                    context.applicationContext,
+                    "Unduhan gagal dimulai (waktu habis), coba lagi dari halamannya",
+                    long = true
+                )
+            }
         }, BLOB_PENDING_TIMEOUT_MS)
         webView.post {
+            // WebView latar/detach bisa ter-pause; bangunkan agar JS
+            // fetch chunk blob benar-benar jalan.
+            runCatching {
+                webView.resumeTimers()
+                webView.onResume()
+            }
             webView.evaluateJavascript(
                 blobDownloadJs(downloadId, url, mimeType),
                 null
@@ -643,7 +781,7 @@ class MuseWebViewManager {
                   if (!response.ok) throw new Error('blob tidak bisa dibaca');
                   var blob = await response.blob();
                   var accepted = window.MuseContainerBridge.onBlobDownloadStart(
-                    downloadId, anchorName, blob.type || fallbackMime, blob.size
+                    downloadId, anchorName, blob.type || fallbackMime, String(blob.size)
                   );
                   if (!accepted) return;
                   var chunkSize = 192 * 1024;
@@ -651,7 +789,7 @@ class MuseWebViewManager {
                     var buffer = await blob.slice(offset, offset + chunkSize).arrayBuffer();
                     var bytes = new Uint8Array(buffer);
                     var binary = '';
-                    var step = 32 * 1024;
+                    var step = 8 * 1024;
                     for (var j = 0; j < bytes.length; j += step) {
                       binary += String.fromCharCode.apply(null, bytes.subarray(j, j + step));
                     }
@@ -674,13 +812,20 @@ class MuseWebViewManager {
         downloadId: String,
         anchorName: String,
         mimeType: String,
-        sizeBytes: Int
+        sizeBytes: Long
     ): Boolean {
         val pending = pendingBlobDownloads.remove(downloadId) ?: return false
         if (pending.accountId != accountId || System.currentTimeMillis() > pending.expiresAtMs) {
+            pending.sourcePopup?.let { closePopup(it) }
+            showToast(
+                appContext,
+                "Unduhan gagal dimulai (sesi kedaluwarsa), coba lagi dari halamannya",
+                long = true
+            )
             return false
         }
         if (sizeBytes < 0 || sizeBytes > MAX_BLOB_DOWNLOAD_BYTES) {
+            pending.sourcePopup?.let { closePopup(it) }
             showToast(
                 appContext,
                 "Unduhan terlalu besar (maks 1 GB).",
@@ -695,6 +840,7 @@ class MuseWebViewManager {
             openDownloadDestination(appContext, fileName, effectiveMime)
         }.getOrNull()
         if (destination == null) {
+            pending.sourcePopup?.let { closePopup(it) }
             showToast(appContext, "Gagal memulai unduhan $fileName")
             return false
         }
@@ -702,8 +848,9 @@ class MuseWebViewManager {
             accountId = accountId,
             fileName = fileName,
             mimeType = effectiveMime,
-            expectedBytes = sizeBytes.toLong(),
-            destination = destination
+            expectedBytes = sizeBytes,
+            destination = destination,
+            sourcePopup = pending.sourcePopup
         )
         activeBlobDownloads[downloadId] = session
         mainHandler.postDelayed({
@@ -775,6 +922,7 @@ class MuseWebViewManager {
                 true
             }.getOrDefault(false)
             if (published) {
+                session.sourcePopup?.let { closePopup(it) }
                 showToast(
                     appContext,
                     "Unduhan selesai: ${session.fileName} (${session.destination.label})",
@@ -794,7 +942,11 @@ class MuseWebViewManager {
     ) {
         val pending = pendingBlobDownloads.remove(downloadId)
         val session = activeBlobDownloads.remove(downloadId)
-        if (pending != null && pending.accountId != accountId) return
+        if (pending != null && pending.accountId != accountId) {
+            pending.sourcePopup?.let { closePopup(it) }
+            return
+        }
+        pending?.sourcePopup?.let { closePopup(it) }
         if (session != null && session.accountId != accountId) {
             abortBlobDownload(appContext, session)
             return
@@ -817,6 +969,7 @@ class MuseWebViewManager {
     }
 
     private fun abortBlobDownload(appContext: Context, session: ActiveBlobDownload) {
+        session.sourcePopup?.let { closePopup(it) }
         synchronized(session) {
             runCatching { session.destination.stream.close() }
             val dest = session.destination
@@ -830,7 +983,12 @@ class MuseWebViewManager {
     }
 
     private fun abortBlobDownloadsForAccount(appContext: Context?, accountId: String) {
-        pendingBlobDownloads.entries.removeAll { it.value.accountId == accountId }
+        val pendingMine = pendingBlobDownloads.entries
+            .filter { it.value.accountId == accountId }
+        pendingMine.forEach { (id, pending) ->
+            pendingBlobDownloads.remove(id)
+            pending.sourcePopup?.let { closePopup(it) }
+        }
         val mine = activeBlobDownloads.entries.filter { it.value.accountId == accountId }
         mine.forEach { (id, session) ->
             activeBlobDownloads.remove(id)
@@ -958,7 +1116,30 @@ class MuseWebViewManager {
 
     private fun extensionForMime(mimeType: String): String? {
         val mime = mimeType.substringBefore(';').trim().lowercase()
-        if (mime == "application/vnd.android.package-archive") return "apk"
+        // Peta eksplisit dulu: MimeTypeMap di sebagian perangkat tidak
+        // mengenal video/quicktime, video/x-matroska, dsb., sehingga
+        // video blob bisa tersimpan tanpa ekstensi/.bin.
+        val known = when (mime) {
+            "application/vnd.android.package-archive" -> "apk"
+            "video/mp4" -> "mp4"
+            "video/webm" -> "webm"
+            "video/quicktime" -> "mov"
+            "video/x-matroska" -> "mkv"
+            "video/x-msvideo" -> "avi"
+            "video/3gpp" -> "3gp"
+            "audio/mpeg" -> "mp3"
+            "audio/wav", "audio/x-wav" -> "wav"
+            "audio/ogg" -> "ogg"
+            "audio/mp4", "audio/x-m4a" -> "m4a"
+            "image/jpeg" -> "jpg"
+            "image/png" -> "png"
+            "image/webp" -> "webp"
+            "image/gif" -> "gif"
+            "application/pdf" -> "pdf"
+            "application/zip" -> "zip"
+            else -> null
+        }
+        if (known != null) return known
         if (mime.isBlank() || mime == "application/octet-stream") return null
         return MimeTypeMap.getSingleton().getExtensionFromMimeType(mime)
     }
@@ -977,7 +1158,8 @@ class MuseWebViewManager {
         val accountId: String,
         val suggestedName: String?,
         val mimeType: String,
-        val expiresAtMs: Long
+        val expiresAtMs: Long,
+        val sourcePopup: WebView? = null
     )
 
     private class DownloadDestination(
@@ -992,7 +1174,8 @@ class MuseWebViewManager {
         val fileName: String,
         val mimeType: String,
         val expectedBytes: Long,
-        val destination: DownloadDestination
+        val destination: DownloadDestination,
+        val sourcePopup: WebView? = null
     ) {
         var bytesWritten: Long = 0L
     }
@@ -1281,9 +1464,12 @@ class MuseWebViewManager {
             downloadId: String,
             anchorName: String,
             mimeType: String,
-            sizeBytes: Int
+            // Ukuran dikirim sebagai teks: blob.size JS bisa melewati
+            // rentang Int Java dan overflow jadi negatif.
+            sizeBytes: String
         ): Boolean = handleBlobDownloadStart(
-            appContext, accountId, downloadId, anchorName, mimeType, sizeBytes
+            appContext, accountId, downloadId, anchorName, mimeType,
+            sizeBytes.toLongOrNull() ?: -1L
         )
 
         @JavascriptInterface
@@ -1389,8 +1575,51 @@ class MuseWebViewManager {
         private const val BLANK_RELOAD_COOLDOWN_MS = 15_000L
         private const val MAX_BLOB_DOWNLOAD_BYTES = 1024L * 1024L * 1024L
         private const val MAX_BLOB_CHUNK_BASE64_CHARS = 1024 * 1024
-        private const val BLOB_PENDING_TIMEOUT_MS = 2 * 60 * 1000L
+        private const val BLOB_PENDING_TIMEOUT_MS = 5 * 60 * 1000L
         private const val BLOB_ACTIVE_TIMEOUT_MS = 30 * 60 * 1000L
+        private const val PREFS_APP = "muse_app_prefs"
+        private const val KEY_LIGHT_BROWSER_DOWNLOAD = "light_browser_download_enabled"
+        private val LIGHT_BROWSER_PACKAGE_CANDIDATES = listOf(
+            "online.lightbrowser",
+            "com.lightbrowser.app",
+            "com.lightbrowser.browser",
+            "io.mobitech.browser"
+        )
+
+        /**
+         * Default ON: pengguna secara eksplisit meminta unduhan
+         * http/https dilempar ke Light Browser. Bisa dimatikan di
+         * Pengaturan; blob/data tetap selalu di dalam aplikasi.
+         */
+        fun isLightBrowserDownloadEnabled(context: Context): Boolean =
+            context.applicationContext
+                .getSharedPreferences(PREFS_APP, Context.MODE_PRIVATE)
+                .getBoolean(KEY_LIGHT_BROWSER_DOWNLOAD, true)
+
+        fun setLightBrowserDownloadEnabled(context: Context, enabled: Boolean) {
+            context.applicationContext
+                .getSharedPreferences(PREFS_APP, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_LIGHT_BROWSER_DOWNLOAD, enabled)
+                .apply()
+        }
+
+        // Tunda pencabutan blob URL 2 menit agar JS unduhan sempat
+        // fetch isinya; pencabutan asli tetap dijalankan sesudahnya.
+        private val BLOB_URL_KEEPALIVE_JS = """
+            (function() {
+              if (window.__museBlobKeepaliveInstalled) return;
+              window.__museBlobKeepaliveInstalled = true;
+              try {
+                var originalRevoke = URL.revokeObjectURL.bind(URL);
+                URL.revokeObjectURL = function(url) {
+                  setTimeout(function() {
+                    try { originalRevoke(url); } catch (e) {}
+                  }, 120000);
+                };
+              } catch (e) {}
+            })();
+        """.trimIndent()
 
         fun resolveInitialUrl(context: Context, account: MuseAccount): String {
             val saved = context.applicationContext

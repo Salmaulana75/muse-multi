@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.CleaningServices
+import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.MarkChatUnread
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -56,12 +57,14 @@ fun SettingsPage(
     updateStatusMessage: String?,
     cardSoundEnabled: Boolean,
     backgroundMonitorEnabled: Boolean,
+    lightBrowserDownloadEnabled: Boolean = true,
     warmCount: Int,
     profileStorageBytes: Long,
     onCheckUpdateClick: () -> Unit,
     onOpenUpdateDialog: () -> Unit,
     onToggleCardSound: (Boolean) -> Unit,
     onToggleBackgroundMonitor: (Boolean) -> Unit,
+    onToggleLightBrowserDownload: (Boolean) -> Unit = {},
     onCloseAllWarmTabs: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -261,6 +264,19 @@ fun SettingsPage(
                             subtitle = "Deteksi balasan baru pada tab RAM aktif untuk badge pesan",
                             checked = backgroundMonitorEnabled,
                             onCheckedChange = onToggleBackgroundMonitor
+                        )
+
+                        HorizontalDivider(
+                            color = MuseColors.BorderSubtle,
+                            modifier = Modifier.padding(vertical = 8.dp)
+                        )
+
+                        SettingsToggleRow(
+                            icon = Icons.Rounded.Download,
+                            title = "Unduhan lewat Light Browser",
+                            subtitle = "Unduhan http/https dibuka di Light Browser (atau browser lain bila tidak terpasang). File blob/data tetap diunduh di aplikasi, dan login/cookie akun tidak ikut ke browser lain",
+                            checked = lightBrowserDownloadEnabled,
+                            onCheckedChange = onToggleLightBrowserDownload
                         )
                     }
                 }

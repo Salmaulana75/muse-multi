@@ -148,12 +148,14 @@ fun AccountSwitcherScreen(
     hasDownloadedApk: Boolean = false,
     cardSoundEnabled: Boolean = true,
     backgroundMonitorEnabled: Boolean = true,
+    lightBrowserDownloadEnabled: Boolean = true,
     onCheckUpdateClick: () -> Unit = {},
     onOpenUpdateDialog: () -> Unit = {},
     onDismissUpdateDialog: () -> Unit = {},
     onStartUpdateDownload: () -> Unit = {},
     onToggleCardSound: (Boolean) -> Unit = {},
     onToggleBackgroundMonitor: (Boolean) -> Unit = {},
+    onToggleLightBrowserDownload: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var inspectingAccountId by remember { mutableStateOf<String?>(null) }
@@ -216,12 +218,14 @@ fun AccountSwitcherScreen(
                         updateStatusMessage = updateStatusMessage,
                         cardSoundEnabled = cardSoundEnabled,
                         backgroundMonitorEnabled = backgroundMonitorEnabled,
+                        lightBrowserDownloadEnabled = lightBrowserDownloadEnabled,
                         warmCount = warmAccountIds.size,
                         profileStorageBytes = telemetry.profileStorageBytes,
                         onCheckUpdateClick = onCheckUpdateClick,
                         onOpenUpdateDialog = onOpenUpdateDialog,
                         onToggleCardSound = onToggleCardSound,
                         onToggleBackgroundMonitor = onToggleBackgroundMonitor,
+                        onToggleLightBrowserDownload = onToggleLightBrowserDownload,
                         onCloseAllWarmTabs = onCloseAllWarmTabs
                     )
                 }

@@ -51,6 +51,8 @@ import com.museai.container.R
 
 @Composable
 fun SettingsPage(
+    accounts: List<MuseAccount> = emptyList(),
+    onOpenAccount: (MuseAccount) -> Unit = {},
     installedVersion: String,
     availableUpdate: AppUpdateInfo?,
     isCheckingUpdate: Boolean,
@@ -282,6 +284,9 @@ fun SettingsPage(
                 }
             }
         }
+
+        // Bagian Skill Agen: daftar skill tiap profil Muse.
+        agentSkillsItems(accounts = accounts, onOpenAccount = onOpenAccount)
 
         // Card 3: Memori & Penyimpanan
         item(key = "memory_card", contentType = "memory_card") {

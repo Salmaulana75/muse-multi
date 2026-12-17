@@ -15,7 +15,8 @@ internal fun extractGroupPhotoDataUri(text: String): String? =
     GROUP_PHOTO_DATA_URI_REGEX.find(text)?.value
 
 internal fun stripGroupPhotoData(text: String): String =
-    text.replace(GROUP_PHOTO_DATA_URI_REGEX, "[Foto terlampir di grup]")
+    describeGroupAttachmentMarker(text)
+        .replace(GROUP_PHOTO_DATA_URI_REGEX, "[Foto terlampir di grup]")
         .replace("[Foto grup]", "")
         .replace(Regex("""\n{3,}"""), "\n\n")
         .trim()

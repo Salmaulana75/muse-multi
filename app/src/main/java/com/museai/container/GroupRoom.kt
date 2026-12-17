@@ -481,13 +481,13 @@ internal class GroupRoom(
         selectedIds = selectedIds - accountId
     }
 
-    fun send(photoDataUri: String? = null): String? {
+    fun send(photoDataUri: String? = null, attachment: GroupAttachmentRef? = null): String? {
         if (!config.isConfigured) return "Atur URL Cloudflare Space terlebih dahulu."
         if (isSending) return "Sedang mengirim pesan..."
         markGroupActivity()
 
         val rawInput = draft.trim()
-        if (rawInput.isEmpty() && photoDataUri.isNullOrBlank()) {
+        if (rawInput.isEmpty() && photoDataUri.isNullOrBlank() && attachment == null) {
             return "Tulis pesan terlebih dahulu."
         }
         if (!photoDataUri.isNullOrBlank() &&
@@ -517,11 +517,23 @@ internal class GroupRoom(
                 append(missingPrefix)
                 append(" ")
             }
-            append(rawInput.ifEmpty { "Foto dari pengguna" })
+            append(
+                rawInput.ifEmpty {
+                    when {
+                        attachment?.isVideo == true -> "Video dari pengguna"
+                        attachment != null -> "File dari pengguna: ${attachment.name}"
+                        else -> "Foto dari pengguna"
+                    }
+                }
+            )
             if (!photoDataUri.isNullOrBlank()) {
                 appendLine()
                 appendLine("[Foto grup]")
                 append(photoDataUri)
+            }
+            if (attachment != null) {
+                appendLine()
+                append(attachment.markerLine())
             }
         }
         val formattedText = if (replyTarget != null) {

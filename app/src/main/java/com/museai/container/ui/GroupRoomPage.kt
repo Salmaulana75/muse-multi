@@ -12,7 +12,9 @@ import android.util.Base64
 import android.media.AudioAttributes
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
+import android.content.Intent
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -62,6 +64,8 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.AttachFile
+import androidx.compose.material.icons.rounded.Description
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
@@ -122,6 +126,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -129,7 +135,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.museai.container.AGENT_VOICE_OPTIONS
 import com.museai.container.GroupRoom
+import com.museai.container.GroupAttachmentRef
+import com.museai.container.copyGroupAttachment
+import com.museai.container.deleteGroupAttachment
+import com.museai.container.extractGroupAttachment
 import com.museai.container.extractGroupPhotoDataUri
+import com.museai.container.formatGroupAttachmentSize
+import com.museai.container.groupAttachmentFile
+import com.museai.container.stripGroupAttachmentMarker
 import com.museai.container.stripGroupPhotoData
 import com.museai.container.agentVoiceFor
 import com.museai.container.saveAgentVoice
@@ -161,26 +174,60 @@ internal fun GroupRoomPage(
     var draftFieldValue by remember { mutableStateOf(TextFieldValue(room.draft)) }
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
-    // Foto grup terpilih (data URI JPEG kecil hasil kompres), menunggu
-    // ketukan kirim bersama keterangan di composer.
+    // Lampiran grup terpilih, menunggu ketukan kirim bersama keterangan
+    // di composer. Satu tombol lampiran untuk foto, video, dan file:
+    // foto dikompres jadi data URI kecil, video/file disalin ke
+    // penyimpanan internal aplikasi (berkas asli tidak lewat Worker).
     var pendingPhotoDataUri by remember { mutableStateOf<String?>(null) }
+    var pendingAttachment by remember { mutableStateOf<GroupAttachmentRef?>(null) }
+    var pendingVideoThumb by remember { mutableStateOf<Bitmap?>(null) }
     var isPreparingPhoto by remember { mutableStateOf(false) }
     val photoScope = rememberCoroutineScope()
-    val photoPickerLauncher = rememberLauncherForActivityResult(
+    val attachmentPickerLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         if (uri == null) return@rememberLauncherForActivityResult
         isPreparingPhoto = true
         photoScope.launch {
-            val prepared = withContext(Dispatchers.IO) {
-                prepareGroupPhotoDataUri(context, uri)
+            val mime = withContext(Dispatchers.IO) {
+                runCatching { context.contentResolver.getType(uri) }.getOrNull()
             }
-            isPreparingPhoto = false
-            if (prepared != null) {
-                pendingPhotoDataUri = prepared
-                localError = null
+            if (mime != null && mime.startsWith("image/")) {
+                val prepared = withContext(Dispatchers.IO) {
+                    prepareGroupPhotoDataUri(context, uri)
+                }
+                isPreparingPhoto = false
+                if (prepared != null) {
+                    pendingAttachment?.let { deleteGroupAttachment(context, it) }
+                    pendingAttachment = null
+                    pendingVideoThumb = null
+                    pendingPhotoDataUri = prepared
+                    localError = null
+                } else {
+                    localError = "Foto gagal dibaca/dikompres. Coba foto lain."
+                }
             } else {
-                localError = "Foto gagal dibaca/dikompres. Coba foto lain."
+                var copyError: String? = null
+                val copied = withContext(Dispatchers.IO) {
+                    copyGroupAttachment(context, uri) { copyError = it }
+                }
+                val thumb = if (copied?.isVideo == true) {
+                    withContext(Dispatchers.IO) {
+                        videoThumbnailBitmap(groupAttachmentFile(context, copied).absolutePath)
+                    }
+                } else {
+                    null
+                }
+                isPreparingPhoto = false
+                if (copied != null) {
+                    pendingAttachment?.let { deleteGroupAttachment(context, it) }
+                    pendingPhotoDataUri = null
+                    pendingAttachment = copied
+                    pendingVideoThumb = thumb
+                    localError = null
+                } else {
+                    localError = copyError ?: "Berkas gagal dibaca. Coba berkas lain."
+                }
             }
         }
     }
@@ -784,7 +831,8 @@ internal fun GroupRoomPage(
                 }
 
                 val pendingPhoto = pendingPhotoDataUri
-                if (pendingPhoto != null || isPreparingPhoto) {
+                val pendingFile = pendingAttachment
+                if (pendingPhoto != null || pendingFile != null || isPreparingPhoto) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -805,17 +853,55 @@ internal fun GroupRoomPage(
                                 )
                             }
                         }
-                        Text(
-                            text = if (isPreparingPhoto) {
-                                "Menyiapkan foto..."
+                        if (pendingFile != null) {
+                            val thumb = pendingVideoThumb
+                            if (thumb != null) {
+                                Box(contentAlignment = Alignment.Center) {
+                                    Image(
+                                        bitmap = thumb.asImageBitmap(),
+                                        contentDescription = "Pratinjau video grup",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier
+                                            .size(54.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                    Icon(
+                                        imageVector = Icons.Rounded.PlayArrow,
+                                        contentDescription = null,
+                                        tint = Color.White,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                }
                             } else {
-                                "Foto siap dikirim. Tulis keterangan bila perlu, lalu ketuk kirim."
+                                Box(
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(MuseColors.AccentSoft),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Description,
+                                        contentDescription = "Pratinjau file grup",
+                                        tint = MuseColors.Accent,
+                                        modifier = Modifier.size(26.dp)
+                                    )
+                                }
+                            }
+                        }
+                        Text(
+                            text = when {
+                                isPreparingPhoto -> "Menyiapkan lampiran..."
+                                pendingFile != null ->
+                                    "${pendingFile.name} (${formatGroupAttachmentSize(pendingFile.sizeBytes)}) siap dikirim. Tulis keterangan bila perlu, lalu ketuk kirim."
+                                else ->
+                                    "Foto siap dikirim. Tulis keterangan bila perlu, lalu ketuk kirim."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MuseColors.TextSecondary,
                             modifier = Modifier.weight(1f)
                         )
-                        if (pendingPhoto != null) {
+                        if (pendingPhoto != null || pendingFile != null) {
                             Text(
                                 text = "Batal",
                                 style = MaterialTheme.typography.labelMedium.copy(
@@ -823,7 +909,12 @@ internal fun GroupRoomPage(
                                 ),
                                 color = MuseColors.StatusDanger,
                                 modifier = Modifier
-                                    .clickable { pendingPhotoDataUri = null }
+                                    .clickable {
+                                        pendingPhotoDataUri = null
+                                        pendingFile?.let { deleteGroupAttachment(context, it) }
+                                        pendingAttachment = null
+                                        pendingVideoThumb = null
+                                    }
                                     .padding(horizontal = 4.dp, vertical = 2.dp)
                             )
                         }
@@ -861,7 +952,7 @@ internal fun GroupRoomPage(
                     Surface(
                         onClick = {
                             if (room.config.isConfigured) {
-                                photoPickerLauncher.launch("image/*")
+                                attachmentPickerLauncher.launch("*/*")
                             } else {
                                 showSpaceConfig = true
                             }
@@ -880,8 +971,8 @@ internal fun GroupRoomPage(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Rounded.Image,
-                                    contentDescription = "Kirim foto ke grup",
+                                    imageVector = Icons.Rounded.AttachFile,
+                                    contentDescription = "Lampirkan foto, video, atau file ke grup",
                                     tint = MuseColors.Accent,
                                     modifier = Modifier.size(20.dp)
                                 )
@@ -930,18 +1021,22 @@ internal fun GroupRoomPage(
                     Surface(
                         onClick = {
                             if (room.config.isConfigured) {
-                                val sendError = room.send(pendingPhotoDataUri)
+                                val sendError = room.send(pendingPhotoDataUri, pendingAttachment)
                                 localError = sendError
-                                if (sendError == null) pendingPhotoDataUri = null
+                                if (sendError == null) {
+                                    pendingPhotoDataUri = null
+                                    pendingAttachment = null
+                                    pendingVideoThumb = null
+                                }
                                 runCatching { composerFocusRequester.requestFocus() }
                             } else {
                                 showSpaceConfig = true
                             }
                         },
-                        enabled = (room.draft.isNotBlank() || pendingPhotoDataUri != null) &&
+                        enabled = (room.draft.isNotBlank() || pendingPhotoDataUri != null || pendingAttachment != null) &&
                             !room.isSending && !isPreparingPhoto,
                         shape = CircleShape,
-                        color = if ((room.draft.isNotBlank() || pendingPhotoDataUri != null) &&
+                        color = if ((room.draft.isNotBlank() || pendingPhotoDataUri != null || pendingAttachment != null) &&
                             !room.isSending
                         ) MuseColors.Accent else MuseColors.SurfaceMuted,
                         modifier = Modifier.size(46.dp)
@@ -1477,11 +1572,15 @@ private fun SpaceMessageBubble(
     val isUser = message.role != "agent"
     // Voice note agen: link audio disembunyikan, diganti pemutar di bubble.
     val voiceContent = remember(message.id, message.text, isUser) {
+        val bubbleText = stripGroupAttachmentMarker(stripGroupPhotoData(message.text))
         if (isUser) {
-            VoiceNoteContent(stripGroupPhotoData(message.text), null)
+            VoiceNoteContent(bubbleText, null)
         } else {
-            parseVoiceNote(stripGroupPhotoData(message.text))
+            parseVoiceNote(bubbleText)
         }
+    }
+    val attachmentRef = remember(message.id, message.text) {
+        extractGroupAttachment(message.text)
     }
     val photoBitmap = remember(message.id, message.text) {
         extractGroupPhotoDataUri(message.text)?.let { decodeGroupPhotoBitmap(it) }
@@ -1625,6 +1724,9 @@ private fun SpaceMessageBubble(
                                 .clip(RoundedCornerShape(12.dp))
                                 .padding(end = 4.dp)
                         )
+                    }
+                    if (attachmentRef != null) {
+                        GroupAttachmentCard(attachmentRef)
                     }
                     if (voiceContent.displayText.isNotBlank()) {
                         SelectionContainer {
@@ -2825,4 +2927,149 @@ private fun prepareGroupPhotoDataUri(context: Context, uri: Uri): String? {
         }
         null
     }.getOrNull()
+}
+
+// --- Lampiran video/file di bubble grup ---
+
+/** Thumbnail frame pertama video lokal, atau null bila tidak terbaca. */
+private fun videoThumbnailBitmap(path: String): Bitmap? = runCatching {
+    val retriever = MediaMetadataRetriever()
+    try {
+        retriever.setDataSource(path)
+        retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+    } finally {
+        runCatching { retriever.release() }
+    }
+}.getOrNull()
+
+/**
+ * Kartu video/file di bubble grup. Berkas aslinya hanya ada di HP
+ * pengirim (tidak lewat Worker), jadi video bisa diputar dan file bisa
+ * dibuka selama salinan lokalnya masih ada; bila sudah tidak ada,
+ * kartu menampilkan nama/ukuran saja.
+ */
+@Composable
+private fun GroupAttachmentCard(ref: GroupAttachmentRef) {
+    val context = LocalContext.current
+    val localFile = remember(ref.id) { groupAttachmentFile(context, ref) }
+    val exists = remember(ref.id) { localFile.isFile && localFile.length() > 0L }
+    var playing by remember(ref.id) { mutableStateOf(false) }
+    val thumb = remember(ref.id) {
+        if (ref.isVideo && exists) videoThumbnailBitmap(localFile.absolutePath) else null
+    }
+    Column(
+        modifier = Modifier
+            .widthIn(max = 230.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(MuseColors.SurfaceSoft)
+            .padding(end = 4.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        if (ref.isVideo && exists && playing) {
+            AndroidView(
+                factory = { ctx ->
+                    VideoView(ctx).apply {
+                        setVideoPath(localFile.absolutePath)
+                        setOnCompletionListener { playing = false }
+                        setOnErrorListener { _, _, _ ->
+                            playing = false
+                            true
+                        }
+                        start()
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 140.dp, max = 280.dp)
+                    .clip(RoundedCornerShape(12.dp))
+            )
+        } else if (ref.isVideo && thumb != null) {
+            Box(
+                modifier = Modifier.clickable { playing = true },
+                contentAlignment = Alignment.Center
+            ) {
+                Image(
+                    bitmap = thumb.asImageBitmap(),
+                    contentDescription = "Video ${ref.name}",
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .widthIn(max = 230.dp)
+                        .heightIn(max = 280.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                )
+                Box(
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Putar video",
+                        tint = Color.White,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
+            }
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clickable(enabled = exists && !ref.isVideo) {
+                    runCatching {
+                        val uri = FileProvider.getUriForFile(
+                            context,
+                            "${context.packageName}.fileprovider",
+                            localFile
+                        )
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, ref.mime)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        }
+                        context.startActivity(intent)
+                    }.onFailure {
+                        Toast.makeText(
+                            context,
+                            "Tidak ada aplikasi untuk membuka file ini.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = if (ref.isVideo) {
+                    Icons.Rounded.PlayArrow
+                } else {
+                    Icons.Rounded.Description
+                },
+                contentDescription = null,
+                tint = MuseColors.Accent,
+                modifier = Modifier.size(22.dp)
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = ref.name,
+                    style = MaterialTheme.typography.bodySmall.copy(
+                        fontWeight = FontWeight.Bold
+                    ),
+                    color = MuseColors.TextPrimary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (exists) {
+                        formatGroupAttachmentSize(ref.sizeBytes)
+                    } else {
+                        "${formatGroupAttachmentSize(ref.sizeBytes)} - berkas hanya ada di HP pengirim"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MuseColors.TextMuted
+                )
+            }
+        }
+    }
 }

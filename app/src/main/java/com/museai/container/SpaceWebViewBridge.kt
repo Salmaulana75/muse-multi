@@ -3,6 +3,7 @@ package com.museai.container
 import android.content.Context
 import android.os.SystemClock
 import android.util.Log
+import android.util.Base64
 import android.view.MotionEvent
 import android.webkit.WebView
 import com.museai.container.ui.MuseAccount
@@ -81,7 +82,8 @@ internal class SpaceWebViewBridge(
         )
         return dispatchPreparedPrompt(
             account, prompt, stripGroupPhotoData(latestUserText), onProgress,
-            photoDataUri = extractGroupPhotoDataUri(latestUserText)
+            photoDataUri = extractGroupPhotoDataUri(latestUserText),
+            attachment = extractGroupAttachment(latestUserText)
         )
     }
 
@@ -139,7 +141,8 @@ internal class SpaceWebViewBridge(
         onProgress: (String) -> Unit,
         stableWindowMs: Long = 2_500L,
         stableWindowNoGeneratingMs: Long = 5_000L,
-        photoDataUri: String? = null
+        photoDataUri: String? = null,
+        attachment: GroupAttachmentRef? = null
     ): Result<String> {
         onProgress("Membangunkan ${account.label}...")
 
@@ -187,7 +190,8 @@ internal class SpaceWebViewBridge(
             marker = marker,
             label = account.label,
             onProgress = onProgress,
-            photoDataUri = photoDataUri
+            photoDataUri = photoDataUri,
+            attachment = attachment
         )
         if (!submitted) {
             return Result.failure(
@@ -303,7 +307,8 @@ internal class SpaceWebViewBridge(
         marker: String,
         label: String,
         onProgress: (String) -> Unit,
-        photoDataUri: String? = null
+        photoDataUri: String? = null,
+        attachment: GroupAttachmentRef? = null
     ): Boolean {
         val backoffsMs = longArrayOf(0L, 900L, 1_800L, 3_200L)
         for ((index, backoff) in backoffsMs.withIndex()) {
@@ -318,9 +323,14 @@ internal class SpaceWebViewBridge(
                     continue
                 }
             }
-            // Foto hanya ditempel pada percobaan pertama agar lampiran
-            // tidak dobel saat retry.
-            if (submitPrompt(webView, prompt, if (index == 0) photoDataUri else null)) return true
+            // Foto/lampiran hanya ditempel pada percobaan pertama agar
+            // lampiran tidak dobel saat retry.
+            if (submitPrompt(
+                    webView, prompt,
+                    if (index == 0) photoDataUri else null,
+                    if (index == 0) attachment else null
+                )
+            ) return true
             if (promptAlreadySent(webView, baselineUserCount, marker)) return true
         }
         return promptAlreadySent(webView, baselineUserCount, marker)
@@ -329,7 +339,8 @@ internal class SpaceWebViewBridge(
     private suspend fun submitPrompt(
         webView: WebView,
         prompt: String,
-        photoDataUri: String? = null
+        photoDataUri: String? = null,
+        attachment: GroupAttachmentRef? = null
     ): Boolean {
         // Real native tap on composer first so React/ProseMirror treats it as a trusted user interaction
         val composerRect = evalJson(webView, COMPOSER_RECT_JS)
@@ -373,6 +384,15 @@ internal class SpaceWebViewBridge(
                 // Beri waktu unggahan lampiran selesai sebelum kirim,
                 // agar pesan tidak terkirim mendahului fotonya.
                 awaitAttachmentSettled(webView)
+            }
+        }
+        if (attachment != null) {
+            val attached = attachFileVerified(webView, attachment)
+            Log.d(TAG, "Group attachment verified=$attached kind=${attachment.kind}")
+            if (attached) {
+                // Video/file lebih besar dari foto: beri waktu unggahan
+                // lampiran selesai lebih lama sebelum kirim.
+                awaitAttachmentSettled(webView, maxRounds = 60)
             }
         }
 
@@ -437,11 +457,69 @@ internal class SpaceWebViewBridge(
     }
 
     /**
+     * Tempel video/file grup (salinan lokal di HP pengirim) ke composer
+     * muse.ai sampai terverifikasi muncul sebagai lampiran. Berkas tidak
+     * lewat Worker (batas teks 20.000 karakter) dan tidak diunggah ke
+     * layanan publik: isinya dikirim ke halaman WebView agen ini saja,
+     * berpotong-potong base64 agar satu evaluateJavascript tidak raksasa,
+     * lalu dirakit jadi File di JS dan ditempel paste -> input file ->
+     * drop seperti foto. Bila salinan lokal sudah tidak ada atau semua
+     * jalur gagal, prompt teks tetap terkirim dan agen diarahkan jujur
+     * bilang berkasnya tidak terlihat.
+     */
+    private suspend fun attachFileVerified(
+        webView: WebView,
+        attachment: GroupAttachmentRef
+    ): Boolean {
+        val file = groupAttachmentFile(context, attachment)
+        if (!file.isFile || file.length() <= 0L) {
+            Log.w(TAG, "Group attachment local copy missing: ${attachment.name}")
+            return false
+        }
+        val bytes = withContext(Dispatchers.IO) {
+            runCatching { file.readBytes() }.getOrNull()
+        } ?: return false
+        val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+        evalJson(webView, "window.__museGroupAttach = { parts: [] }; JSON.stringify({ok:true})")
+        var offset = 0
+        val chunkChars = 512 * 1024
+        while (offset < base64.length) {
+            val end = minOf(offset + chunkChars, base64.length)
+            val chunk = base64.substring(offset, end)
+            val pushed = evalJson(
+                webView,
+                "window.__museGroupAttach.parts.push(${JSONObject.quote(chunk)}); " +
+                    "JSON.stringify({ok:true})"
+            )
+            if (pushed == null) return false
+            offset = end
+        }
+        val baseline = evalJson(webView, COUNT_ATTACHMENTS_JS)?.optInt("count", 0) ?: 0
+        val quotedName = JSONObject.quote(attachment.name)
+        val quotedMime = JSONObject.quote(attachment.mime)
+        val strategies = listOf(
+            "paste" to buildAttachFileJs(quotedName, quotedMime, "paste"),
+            "file_input" to buildAttachFileJs(quotedName, quotedMime, "file_input"),
+            "drop" to buildAttachFileJs(quotedName, quotedMime, "drop")
+        )
+        for ((name, js) in strategies) {
+            val result = evalJson(webView, js)
+            Log.d(TAG, "Attach file via $name: $result")
+            repeat(30) {
+                delay(300L)
+                val count = evalJson(webView, COUNT_ATTACHMENTS_JS)?.optInt("count", 0) ?: 0
+                if (count > baseline) return true
+            }
+        }
+        return false
+    }
+
+    /**
      * Setelah lampiran muncul, tunggu sampai tidak ada indikator unggahan
      * berjalan di area composer (maks ~6 detik), lalu kirim.
      */
-    private suspend fun awaitAttachmentSettled(webView: WebView) {
-        repeat(20) {
+    private suspend fun awaitAttachmentSettled(webView: WebView, maxRounds: Int = 20) {
+        repeat(maxRounds) {
             val uploading = evalJson(webView, ATTACHMENT_UPLOADING_JS)
                 ?.optBoolean("uploading", false) == true
             if (!uploading) return
@@ -677,6 +755,10 @@ internal class SpaceWebViewBridge(
             appendLine("Pesan untuk kamu: ${stripGroupPhotoData(latestUserText)}")
             if (extractGroupPhotoDataUri(latestUserText) != null) {
                 appendLine("Pengguna melampirkan FOTO pada pesan ini dan aplikasi mencoba menempelkannya sebagai lampiran pesan ini. Bila kamu bisa melihat foto terlampir, tanggapi isinya. Bila tidak ada foto yang terlihat olehmu, jujur bilang kamu tidak bisa melihat fotonya dan minta pengguna menuliskan keterangan/pertanyaannya, jangan mengarang isi foto.")
+            }
+            extractGroupAttachment(latestUserText)?.let { attachment ->
+                val label = if (attachment.isVideo) "VIDEO" else "FILE"
+                appendLine("Pengguna melampirkan $label pada pesan ini (${attachment.name}, ${formatGroupAttachmentSize(attachment.sizeBytes)}) dan aplikasi mencoba menempelkannya sebagai lampiran pesan ini. Bila kamu bisa melihat/membuka lampiran itu, tanggapi isinya. Bila tidak ada lampiran yang terlihat olehmu, jujur bilang kamu tidak bisa melihat berkasnya dan minta pengguna menuliskan keterangan/pertanyaannya, jangan mengarang isi berkas.")
             }
             appendLine(if (callerLabel != null) "Pesan terbaru adalah panggilan dari agen $callerLabel yang men-tag kamu di Muse Multi; kerjakan/jawablah sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini." else "Pesan terbaru adalah tugas spesifik dari pengguna yang men-tag kamu di Muse Multi. Kerjakan tugas itu sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini.")
             appendLine("Lakukan tindakan yang diminta sebelum membalas. Jangan berhenti pada rencana, konfirmasi, atau ringkasan cara mengerjakannya.")
@@ -964,7 +1046,8 @@ internal class SpaceWebViewBridge(
               }
               count += scope.querySelectorAll(
                 '[data-testid*="attachment" i], [data-testid*="file-chip" i], ' +
-                '[class*="attachment" i] img, [aria-label*="remove attachment" i], ' +
+                '[class*="attachment" i] img, [class*="attachment" i] video, ' +
+                'video[src^="blob:"], [aria-label*="remove attachment" i], ' +
                 '[aria-label*="hapus lampiran" i]'
               ).length;
               return JSON.stringify({ count: count });
@@ -1012,6 +1095,71 @@ internal class SpaceWebViewBridge(
                   for (var j = inputs.length - 1; j >= 0; j--) {
                     var accept = (inputs[j].getAttribute('accept') || '').toLowerCase();
                     if (!accept || accept.indexOf('image') !== -1 || accept.indexOf('*') !== -1) {
+                      input = inputs[j]; break;
+                    }
+                  }
+                  if (!input) return JSON.stringify({ attached: false, reason: 'no_file_input' });
+                  var dtIn = new DataTransfer();
+                  dtIn.items.add(file);
+                  input.files = dtIn.files;
+                  input.dispatchEvent(new Event('input', { bubbles: true }));
+                  input.dispatchEvent(new Event('change', { bubbles: true }));
+                  return JSON.stringify({ attached: true, mode: mode });
+                }
+                var dt = new DataTransfer();
+                dt.items.add(file);
+                var ev;
+                if (mode === 'drop') {
+                  ev = new DragEvent('drop', { bubbles: true, cancelable: true });
+                  Object.defineProperty(ev, 'dataTransfer', { value: dt });
+                  el.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true }));
+                  el.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true }));
+                } else {
+                  ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+                  Object.defineProperty(ev, 'clipboardData', { value: dt });
+                }
+                el.dispatchEvent(ev);
+                return JSON.stringify({ attached: true, mode: mode });
+              } catch (e) {
+                return JSON.stringify({ attached: false, reason: String(e && e.message || e) });
+              }
+            })()
+        """
+
+        /**
+         * Tempel video/file grup ke composer lewat satu jalur ("paste",
+         * "file_input", atau "drop"). Isi berkas sudah dikirim berpotong
+         * ke window.__museGroupAttach.parts oleh attachFileVerified.
+         */
+        private fun buildAttachFileJs(
+            quotedName: String,
+            quotedMime: String,
+            mode: String
+        ): String = """
+            (function() {
+              $FIND_COMPOSER_FN
+              try {
+                var parts = (window.__museGroupAttach && window.__museGroupAttach.parts) || [];
+                if (!parts.length) return JSON.stringify({ attached: false, reason: 'no_data' });
+                var bin = atob(parts.join(''));
+                var bytes = new Uint8Array(bin.length);
+                for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                var file = new File([bytes], $quotedName, { type: $quotedMime });
+                var el = findComposer();
+                if (!el) return JSON.stringify({ attached: false, reason: 'no_composer' });
+                el.focus();
+                var mode = '$mode';
+                if (mode === 'file_input') {
+                  var inputs = document.querySelectorAll('input[type="file"]');
+                  var input = null;
+                  var mime = $quotedMime;
+                  var ext = ($quotedName.split('.').pop() || '').toLowerCase();
+                  for (var j = inputs.length - 1; j >= 0; j--) {
+                    var accept = (inputs[j].getAttribute('accept') || '').toLowerCase();
+                    if (!accept || accept.indexOf('*') !== -1 ||
+                        accept.indexOf(mime) !== -1 ||
+                        accept.indexOf(mime.split('/')[0] + '/*') !== -1 ||
+                        (ext && accept.indexOf('.' + ext) !== -1)) {
                       input = inputs[j]; break;
                     }
                   }

@@ -3,4 +3,7 @@
     <cache-path
         name="updates"
         path="updates/" />
+    <files-path
+        name="group_attachments"
+        path="group_attachments/" />
 </paths>

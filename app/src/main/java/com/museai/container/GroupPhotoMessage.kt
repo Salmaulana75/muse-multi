@@ -19,3 +19,5 @@ internal fun stripGroupPhotoData(text: String): String =
         .replace("[Foto grup]", "")
         .replace(Regex("""\n{3,}"""), "\n\n")
         .trim()
+
+// foto grup: verifikasi lampiran sebelum kirim (build ulang)

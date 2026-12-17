@@ -358,13 +358,22 @@ internal class SpaceWebViewBridge(
             }
         }
 
-        // Foto grup: coba tempel sebagai lampiran composer (paste event)
-        // sebelum kirim. Best-effort: bila muse.ai menolak paste
-        // sintetis, prompt teks tetap terkirim dan agen diberi tahu ada
-        // foto yang mungkin tidak terlihat olehnya.
+        // Foto grup: tempel sebagai lampiran composer dan VERIFIKASI
+        // thumbnail lampiran benar-benar muncul sebelum kirim. Cara lama
+        // (paste async ke document.activeElement lalu kirim 900 ms
+        // kemudian tanpa cek) terbukti gagal: pesan terkirim tanpa foto.
+        // Sekarang dicoba berurutan paste -> input file -> drop, masing-
+        // masing ditunggu sampai lampiran terdeteksi di DOM composer.
+        // Bila semua jalur gagal, prompt teks tetap terkirim dan agen
+        // diberi tahu jujur fotonya mungkin tidak terlihat.
         if (!photoDataUri.isNullOrBlank()) {
-            evalJson(webView, buildPastePhotoJs(JSONObject.quote(photoDataUri)))
-            delay(900L)
+            val attached = attachPhotoVerified(webView, photoDataUri)
+            Log.d(TAG, "Group photo attachment verified=$attached")
+            if (attached) {
+                // Beri waktu unggahan lampiran selesai sebelum kirim,
+                // agar pesan tidak terkirim mendahului fotonya.
+                awaitAttachmentSettled(webView)
+            }
         }
 
         delay(100L)
@@ -399,6 +408,46 @@ internal class SpaceWebViewBridge(
         return awaitComposerEmpty(webView)
     }
 
+
+    /**
+     * Tempel foto grup ke composer muse.ai sampai terverifikasi muncul
+     * sebagai lampiran. Tiga jalur dicoba berurutan; jalur berikutnya
+     * hanya dicoba bila jalur sebelumnya tidak menghasilkan lampiran,
+     * agar foto tidak dobel.
+     */
+    private suspend fun attachPhotoVerified(webView: WebView, photoDataUri: String): Boolean {
+        val baseline = evalJson(webView, COUNT_ATTACHMENTS_JS)?.optInt("count", 0) ?: 0
+        val quoted = JSONObject.quote(photoDataUri)
+        val strategies = listOf(
+            "paste" to buildAttachPhotoJs(quoted, "paste"),
+            "file_input" to buildAttachPhotoJs(quoted, "file_input"),
+            "drop" to buildAttachPhotoJs(quoted, "drop")
+        )
+        for ((name, js) in strategies) {
+            val result = evalJson(webView, js)
+            Log.d(TAG, "Attach photo via $name: $result")
+            // Tunggu thumbnail lampiran muncul (unggahan bisa beberapa detik).
+            repeat(20) {
+                delay(300L)
+                val count = evalJson(webView, COUNT_ATTACHMENTS_JS)?.optInt("count", 0) ?: 0
+                if (count > baseline) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Setelah lampiran muncul, tunggu sampai tidak ada indikator unggahan
+     * berjalan di area composer (maks ~6 detik), lalu kirim.
+     */
+    private suspend fun awaitAttachmentSettled(webView: WebView) {
+        repeat(20) {
+            val uploading = evalJson(webView, ATTACHMENT_UPLOADING_JS)
+                ?.optBoolean("uploading", false) == true
+            if (!uploading) return
+            delay(300L)
+        }
+    }
 
     /** Poll composer kosong sampai ~1,2 detik setelah klik kirim. */
     private suspend fun awaitComposerEmpty(webView: WebView): Boolean {
@@ -889,24 +938,107 @@ internal class SpaceWebViewBridge(
             })();
         """.trimIndent()
 
-        private fun buildPastePhotoJs(quotedDataUri: String): String = """
+        /**
+         * Hitung lampiran yang tampil di area composer (thumbnail blob/data,
+         * elemen attachment, tombol hapus lampiran). Dipakai sebagai
+         * verifikasi foto benar-benar nempel sebelum prompt dikirim.
+         */
+        private val COUNT_ATTACHMENTS_JS = """
             (function() {
+              $FIND_COMPOSER_FN
+              var el = findComposer();
+              var scope = document.body;
+              if (el) {
+                scope = el.closest('form') || el;
+                var node = el;
+                for (var up = 0; up < 6 && node.parentElement; up++) {
+                  node = node.parentElement;
+                  if (node.querySelector && node.querySelector('button')) { scope = node; }
+                }
+              }
+              var count = 0;
+              var imgs = scope.querySelectorAll('img');
+              for (var i = 0; i < imgs.length; i++) {
+                var src = imgs[i].getAttribute('src') || '';
+                if (src.indexOf('blob:') === 0 || src.indexOf('data:image') === 0) count++;
+              }
+              count += scope.querySelectorAll(
+                '[data-testid*="attachment" i], [data-testid*="file-chip" i], ' +
+                '[class*="attachment" i] img, [aria-label*="remove attachment" i], ' +
+                '[aria-label*="hapus lampiran" i]'
+              ).length;
+              return JSON.stringify({ count: count });
+            })();
+        """.trimIndent()
+
+        private val ATTACHMENT_UPLOADING_JS = """
+            (function() {
+              $FIND_COMPOSER_FN
+              var el = findComposer();
+              var scope = el ? (el.closest('form') || el.parentElement || document.body) : document.body;
+              var busy = scope.querySelector(
+                '[role="progressbar"], [aria-busy="true"], [data-testid*="uploading" i]'
+              );
+              return JSON.stringify({ uploading: !!busy });
+            })();
+        """.trimIndent()
+
+        /**
+         * Tempel foto grup ke composer lewat satu jalur ("paste",
+         * "file_input", atau "drop"). Base64 di-decode sinkron (tanpa
+         * fetch async yang membuat kirim mendahului lampiran) dan event
+         * ditembak langsung ke elemen composer, bukan document.activeElement
+         * yang bisa berupa body sehingga handler paste muse.ai tidak
+         * pernah menerimanya.
+         */
+        private fun buildAttachPhotoJs(quotedDataUri: String, mode: String): String = """
+            (function() {
+              $FIND_COMPOSER_FN
               try {
                 var dataUri = $quotedDataUri;
-                fetch(dataUri).then(function(r) { return r.blob(); }).then(function(blob) {
-                  try {
-                    var file = new File([blob], 'foto-grup.jpg', { type: 'image/jpeg' });
-                    var dt = new DataTransfer();
-                    dt.items.add(file);
-                    var target = document.activeElement || document.body;
-                    var ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
-                    Object.defineProperty(ev, 'clipboardData', { value: dt });
-                    target.dispatchEvent(ev);
-                  } catch (e) {}
-                }).catch(function() {});
-                return JSON.stringify({ pasting: true });
+                var comma = dataUri.indexOf(',');
+                var b64 = comma >= 0 ? dataUri.slice(comma + 1) : dataUri;
+                var bin = atob(b64);
+                var bytes = new Uint8Array(bin.length);
+                for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                var file = new File([bytes], 'foto-grup.jpg', { type: 'image/jpeg' });
+                var el = findComposer();
+                if (!el) return JSON.stringify({ attached: false, reason: 'no_composer' });
+                el.focus();
+                var mode = '$mode';
+                if (mode === 'file_input') {
+                  var inputs = document.querySelectorAll('input[type="file"]');
+                  var input = null;
+                  for (var j = inputs.length - 1; j >= 0; j--) {
+                    var accept = (inputs[j].getAttribute('accept') || '').toLowerCase();
+                    if (!accept || accept.indexOf('image') !== -1 || accept.indexOf('*') !== -1) {
+                      input = inputs[j]; break;
+                    }
+                  }
+                  if (!input) return JSON.stringify({ attached: false, reason: 'no_file_input' });
+                  var dtIn = new DataTransfer();
+                  dtIn.items.add(file);
+                  input.files = dtIn.files;
+                  input.dispatchEvent(new Event('input', { bubbles: true }));
+                  input.dispatchEvent(new Event('change', { bubbles: true }));
+                  return JSON.stringify({ attached: true, mode: mode });
+                }
+                var dt = new DataTransfer();
+                dt.items.add(file);
+                var ev;
+                if (mode === 'drop') {
+                  ev = new DragEvent('drop', { bubbles: true, cancelable: true });
+                  Object.defineProperty(ev, 'dataTransfer', { value: dt });
+                  el.dispatchEvent(new DragEvent('dragenter', { bubbles: true, cancelable: true }));
+                  el.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true }));
+                } else {
+                  ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+                  Object.defineProperty(ev, 'clipboardData', { value: dt });
+                }
+                el.dispatchEvent(ev);
+                return JSON.stringify({ attached: true, mode: mode });
               } catch (e) {
-                return JSON.stringify({ pasting: false });
+                return JSON.stringify({ attached: false, reason: String(e && e.message || e) });
               }
             })()
         """

@@ -16,3 +16,8 @@
 -keepclassmembers class * extends android.webkit.WebViewClient {
     public *;
 }
+
+# Bridge JS dipanggil dari halaman muse.ai lewat nama metode; jaga utuh.
+-keep class com.museai.container.MuseWebViewManager$* { *; }
+-keepattributes Signature,InnerClasses,EnclosingMethod
+-dontwarn org.jetbrains.annotations.**

@@ -192,6 +192,15 @@ class MainActivity : ComponentActivity() {
             MuseVaultTheme {
                 val activeAccount = accounts.firstOrNull { it.id == activeAccountId }
 
+                // Paket smooth: profil non-aktif & non-dispatch diistirahatkan;
+                // yang sedang dispatch grup / dibuka tetap full awake.
+                LaunchedEffect(activeAccountId, groupRoom.activeDispatchAccountIds) {
+                    webViewManager.applyBackgroundRestState(
+                        activeAccountId = activeAccountId,
+                        awakeAccountIds = groupRoom.activeDispatchAccountIds
+                    )
+                }
+
                 LaunchedEffect(activeAccountId, selectedHomeTab) {
                     configureSystemBars(isHome = activeAccountId == null, homeTab = selectedHomeTab)
                     if (activeAccountId == null) {
@@ -211,11 +220,13 @@ class MainActivity : ComponentActivity() {
                 }
 
                 Box(modifier = Modifier.fillMaxSize()) {
-                    // Full-size 1%-alpha host behind opaque Home UI keeps Chromium compositing & SSE streams awake at full speed
+                    // Host latar kecil 1%-alpha: cukup untuk menjaga WebView
+                    // dispatch tetap hidup, tanpa compositing full-screen
+                    // semua profil yang bikin scroll chat patah-patah.
                     AndroidView(
                         factory = { backgroundWebViewHost },
                         modifier = Modifier
-                            .fillMaxSize()
+                            .size(320.dp, 480.dp)
                             .alpha(0.01f)
                     )
 
@@ -356,7 +367,7 @@ class MainActivity : ComponentActivity() {
                             if (!enabled) {
                                 webViewManager.pauseOtherWebViews(exceptId = activeAccountId)
                             } else {
-                                webViewManager.resumeAllWarmWebViews()
+                                webViewManager.applyBackgroundRestState(activeAccountId, groupRoom.activeDispatchAccountIds)
                             }
                         },
                         onToggleLightBrowserDownload = { enabled ->
@@ -480,7 +491,10 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         val currentId = activeAccountId
-        webViewManager.resumeAllWarmWebViews()
+        webViewManager.applyBackgroundRestState(
+            activeAccountId = currentId,
+            awakeAccountIds = groupRoom.activeDispatchAccountIds
+        )
         if (groupRoom.activeDispatchAccountIds.isNotEmpty()) {
             webViewManager.nudgeWarmWebViews(groupRoom.activeDispatchAccountIds)
             groupRoom.refreshNow()
@@ -513,6 +527,10 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             spaceWebViewBridge.warmAccounts(groupRoom.members)
             warmAccountIds = webViewManager.warmAccountIds
+            webViewManager.applyBackgroundRestState(
+                activeAccountId = activeAccountId,
+                awakeAccountIds = groupRoom.activeDispatchAccountIds
+            )
         }
     }
 

@@ -3,6 +3,12 @@ package com.museai.container.ui
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.net.Uri
+import android.util.Base64
 import android.media.AudioAttributes
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
@@ -10,6 +16,7 @@ import android.widget.Toast
 import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -55,6 +62,7 @@ import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DeleteSweep
+import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Mic
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.Pause
@@ -77,6 +85,8 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -96,7 +106,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
@@ -117,11 +129,14 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import com.museai.container.AGENT_VOICE_OPTIONS
 import com.museai.container.GroupRoom
+import com.museai.container.extractGroupPhotoDataUri
+import com.museai.container.stripGroupPhotoData
 import com.museai.container.agentVoiceFor
 import com.museai.container.saveAgentVoice
 import com.museai.container.RoomMember
 import com.museai.container.SpaceConfig
 import com.museai.container.SpaceMessage
+import java.io.ByteArrayOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -146,6 +161,29 @@ internal fun GroupRoomPage(
     var draftFieldValue by remember { mutableStateOf(TextFieldValue(room.draft)) }
     val listState = rememberLazyListState()
     val composerFocusRequester = remember { FocusRequester() }
+    // Foto grup terpilih (data URI JPEG kecil hasil kompres), menunggu
+    // ketukan kirim bersama keterangan di composer.
+    var pendingPhotoDataUri by remember { mutableStateOf<String?>(null) }
+    var isPreparingPhoto by remember { mutableStateOf(false) }
+    val photoScope = rememberCoroutineScope()
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        isPreparingPhoto = true
+        photoScope.launch {
+            val prepared = withContext(Dispatchers.IO) {
+                prepareGroupPhotoDataUri(context, uri)
+            }
+            isPreparingPhoto = false
+            if (prepared != null) {
+                pendingPhotoDataUri = prepared
+                localError = null
+            } else {
+                localError = "Foto gagal dibaca/dikompres. Coba foto lain."
+            }
+        }
+    }
 
     LaunchedEffect(room.draft) {
         if (draftFieldValue.text != room.draft) {
@@ -644,7 +682,8 @@ internal fun GroupRoomPage(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    text = replyTarget.text.replace('\n', ' ').trim(),
+                                    text = stripGroupPhotoData(replyTarget.text)
+                                        .replace('\n', ' ').trim(),
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MuseColors.TextSecondary,
                                     maxLines = 1,
@@ -744,6 +783,53 @@ internal fun GroupRoomPage(
                     )
                 }
 
+                val pendingPhoto = pendingPhotoDataUri
+                if (pendingPhoto != null || isPreparingPhoto) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        if (pendingPhoto != null) {
+                            val previewBitmap = remember(pendingPhoto) {
+                                decodeGroupPhotoBitmap(pendingPhoto)
+                            }
+                            if (previewBitmap != null) {
+                                Image(
+                                    bitmap = previewBitmap.asImageBitmap(),
+                                    contentDescription = "Pratinjau foto grup",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .size(54.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                            }
+                        }
+                        Text(
+                            text = if (isPreparingPhoto) {
+                                "Menyiapkan foto..."
+                            } else {
+                                "Foto siap dikirim. Tulis keterangan bila perlu, lalu ketuk kirim."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MuseColors.TextSecondary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (pendingPhoto != null) {
+                            Text(
+                                text = "Batal",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = MuseColors.StatusDanger,
+                                modifier = Modifier
+                                    .clickable { pendingPhotoDataUri = null }
+                                    .padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.Bottom,
@@ -769,6 +855,37 @@ internal fun GroupRoomPage(
                                 tint = MuseColors.Accent,
                                 modifier = Modifier.size(20.dp)
                             )
+                        }
+                    }
+
+                    Surface(
+                        onClick = {
+                            if (room.config.isConfigured) {
+                                photoPickerLauncher.launch("image/*")
+                            } else {
+                                showSpaceConfig = true
+                            }
+                        },
+                        enabled = !isPreparingPhoto && !room.isSending,
+                        shape = CircleShape,
+                        color = MuseColors.AccentSoft,
+                        modifier = Modifier.size(46.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isPreparingPhoto) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp,
+                                    color = MuseColors.Accent
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Image,
+                                    contentDescription = "Kirim foto ke grup",
+                                    tint = MuseColors.Accent,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                     }
 
@@ -813,15 +930,20 @@ internal fun GroupRoomPage(
                     Surface(
                         onClick = {
                             if (room.config.isConfigured) {
-                                localError = room.send()
+                                val sendError = room.send(pendingPhotoDataUri)
+                                localError = sendError
+                                if (sendError == null) pendingPhotoDataUri = null
                                 runCatching { composerFocusRequester.requestFocus() }
                             } else {
                                 showSpaceConfig = true
                             }
                         },
-                        enabled = room.draft.isNotBlank() && !room.isSending,
+                        enabled = (room.draft.isNotBlank() || pendingPhotoDataUri != null) &&
+                            !room.isSending && !isPreparingPhoto,
                         shape = CircleShape,
-                        color = if (room.draft.isNotBlank() && !room.isSending) MuseColors.Accent else MuseColors.SurfaceMuted,
+                        color = if ((room.draft.isNotBlank() || pendingPhotoDataUri != null) &&
+                            !room.isSending
+                        ) MuseColors.Accent else MuseColors.SurfaceMuted,
                         modifier = Modifier.size(46.dp)
                     ) {
                         Box(contentAlignment = Alignment.Center) {
@@ -1355,7 +1477,14 @@ private fun SpaceMessageBubble(
     val isUser = message.role != "agent"
     // Voice note agen: link audio disembunyikan, diganti pemutar di bubble.
     val voiceContent = remember(message.id, message.text, isUser) {
-        if (isUser) VoiceNoteContent(message.text, null) else parseVoiceNote(message.text)
+        if (isUser) {
+            VoiceNoteContent(stripGroupPhotoData(message.text), null)
+        } else {
+            parseVoiceNote(stripGroupPhotoData(message.text))
+        }
+    }
+    val photoBitmap = remember(message.id, message.text) {
+        extractGroupPhotoDataUri(message.text)?.let { decodeGroupPhotoBitmap(it) }
     }
     val matchedAccount = remember(members, message.sender) {
         members.firstOrNull {
@@ -1484,6 +1613,18 @@ private fun SpaceMessageBubble(
                             modifier = Modifier.weight(1f, fill = false)
                         )
                         MenuButton(tint = MuseColors.TextMuted)
+                    }
+                    if (photoBitmap != null) {
+                        Image(
+                            bitmap = photoBitmap.asImageBitmap(),
+                            contentDescription = "Foto dari ${message.sender}",
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .widthIn(max = 230.dp)
+                                .heightIn(max = 280.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .padding(end = 4.dp)
+                        )
                     }
                     if (voiceContent.displayText.isNotBlank()) {
                         SelectionContainer {
@@ -2606,4 +2747,82 @@ private fun VoiceSettingsSheet(
             Spacer(modifier = Modifier.height(12.dp))
         }
     }
+}
+
+// --- Foto grup: kompres kecil agar muat batas pesan teks Worker ---
+
+private fun decodeGroupPhotoBitmap(dataUri: String): Bitmap? = runCatching {
+    val base64 = dataUri.substringAfter("base64,", "")
+    if (base64.isBlank()) return null
+    val bytes = Base64.decode(base64, Base64.DEFAULT)
+    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+}.getOrNull()
+
+/**
+ * Baca foto galeri, betulkan orientasi EXIF, lalu kompres JPEG bertahap
+ * sampai base64 <= 14.000 karakter (batas pesan Worker 20.000 karakter,
+ * sisa untuk caption/mention). Mengembalikan data URI atau null.
+ */
+private fun prepareGroupPhotoDataUri(context: Context, uri: Uri): String? {
+    return runCatching {
+        val resolver = context.contentResolver
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+        var sample = 1
+        while (bounds.outWidth / (sample * 2) >= 512 &&
+            bounds.outHeight / (sample * 2) >= 512
+        ) {
+            sample *= 2
+        }
+        val options = BitmapFactory.Options().apply { inSampleSize = sample }
+        var bitmap = resolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, options)
+        } ?: return null
+
+        val orientation = resolver.openInputStream(uri)?.use { input ->
+            runCatching {
+                ExifInterface(input).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+        } ?: ExifInterface.ORIENTATION_NORMAL
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (degrees != 0f) {
+            val matrix = Matrix().apply { postRotate(degrees) }
+            bitmap = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+        }
+
+        var maxDim = 512
+        while (maxDim >= 160) {
+            val scale = maxDim.toFloat() / maxOf(bitmap.width, bitmap.height)
+            val scaled = if (scale < 1f) {
+                Bitmap.createScaledBitmap(
+                    bitmap,
+                    (bitmap.width * scale).toInt().coerceAtLeast(1),
+                    (bitmap.height * scale).toInt().coerceAtLeast(1),
+                    true
+                )
+            } else {
+                bitmap
+            }
+            for (quality in intArrayOf(70, 55, 42, 32, 24)) {
+                val out = ByteArrayOutputStream()
+                scaled.compress(Bitmap.CompressFormat.JPEG, quality, out)
+                val base64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                if (base64.length <= 14_000) {
+                    return "data:image/jpeg;base64,$base64"
+                }
+            }
+            maxDim = (maxDim * 0.75f).toInt()
+        }
+        null
+    }.getOrNull()
 }

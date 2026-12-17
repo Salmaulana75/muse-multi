@@ -79,7 +79,10 @@ internal class SpaceWebViewBridge(
             mandorMember = mandorMember,
             callerLabel = callerLabel
         )
-        return dispatchPreparedPrompt(account, prompt, latestUserText, onProgress)
+        return dispatchPreparedPrompt(
+            account, prompt, stripGroupPhotoData(latestUserText), onProgress,
+            photoDataUri = extractGroupPhotoDataUri(latestUserText)
+        )
     }
 
     /**
@@ -135,7 +138,8 @@ internal class SpaceWebViewBridge(
         marker: String,
         onProgress: (String) -> Unit,
         stableWindowMs: Long = 2_500L,
-        stableWindowNoGeneratingMs: Long = 5_000L
+        stableWindowNoGeneratingMs: Long = 5_000L,
+        photoDataUri: String? = null
     ): Result<String> {
         onProgress("Membangunkan ${account.label}...")
 
@@ -182,7 +186,8 @@ internal class SpaceWebViewBridge(
             baselineUserCount = baselineUserCount,
             marker = marker,
             label = account.label,
-            onProgress = onProgress
+            onProgress = onProgress,
+            photoDataUri = photoDataUri
         )
         if (!submitted) {
             return Result.failure(
@@ -297,7 +302,8 @@ internal class SpaceWebViewBridge(
         baselineUserCount: Int,
         marker: String,
         label: String,
-        onProgress: (String) -> Unit
+        onProgress: (String) -> Unit,
+        photoDataUri: String? = null
     ): Boolean {
         val backoffsMs = longArrayOf(0L, 900L, 1_800L, 3_200L)
         for ((index, backoff) in backoffsMs.withIndex()) {
@@ -312,13 +318,19 @@ internal class SpaceWebViewBridge(
                     continue
                 }
             }
-            if (submitPrompt(webView, prompt)) return true
+            // Foto hanya ditempel pada percobaan pertama agar lampiran
+            // tidak dobel saat retry.
+            if (submitPrompt(webView, prompt, if (index == 0) photoDataUri else null)) return true
             if (promptAlreadySent(webView, baselineUserCount, marker)) return true
         }
         return promptAlreadySent(webView, baselineUserCount, marker)
     }
 
-    private suspend fun submitPrompt(webView: WebView, prompt: String): Boolean {
+    private suspend fun submitPrompt(
+        webView: WebView,
+        prompt: String,
+        photoDataUri: String? = null
+    ): Boolean {
         // Real native tap on composer first so React/ProseMirror treats it as a trusted user interaction
         val composerRect = evalJson(webView, COMPOSER_RECT_JS)
         if (composerRect != null && composerRect.optBoolean("found", false)) {
@@ -344,6 +356,15 @@ internal class SpaceWebViewBridge(
                 Log.w(TAG, "Inject failed: $injectResult")
                 return false
             }
+        }
+
+        // Foto grup: coba tempel sebagai lampiran composer (paste event)
+        // sebelum kirim. Best-effort: bila muse.ai menolak paste
+        // sintetis, prompt teks tetap terkirim dan agen diberi tahu ada
+        // foto yang mungkin tidak terlihat olehnya.
+        if (!photoDataUri.isNullOrBlank()) {
+            evalJson(webView, buildPastePhotoJs(JSONObject.quote(photoDataUri)))
+            delay(900L)
         }
 
         delay(100L)
@@ -594,15 +615,20 @@ internal class SpaceWebViewBridge(
             if (history.isNotEmpty()) {
                 appendLine("Riwayat obrolan grup:")
                 history.forEach { msg ->
-                    val compact = msg.text.replace('\n', ' ').trim().take(360)
+                    val compact = stripGroupPhotoData(msg.text)
+                        .replace('\n', ' ').trim().take(360)
                     appendLine("- ${msg.sender}: $compact")
                 }
             }
             if (replyTo != null) {
-                val replySnippet = replyTo.text.replace('\n', ' ').trim().take(240)
+                val replySnippet = stripGroupPhotoData(replyTo.text)
+                    .replace('\n', ' ').trim().take(240)
                 appendLine("Membalas pesan dari ${replyTo.sender}: \"$replySnippet\"")
             }
-            appendLine("Pesan untuk kamu: $latestUserText")
+            appendLine("Pesan untuk kamu: ${stripGroupPhotoData(latestUserText)}")
+            if (extractGroupPhotoDataUri(latestUserText) != null) {
+                appendLine("Pengguna melampirkan FOTO pada pesan ini dan aplikasi mencoba menempelkannya sebagai lampiran pesan ini. Bila kamu bisa melihat foto terlampir, tanggapi isinya. Bila tidak ada foto yang terlihat olehmu, jujur bilang kamu tidak bisa melihat fotonya dan minta pengguna menuliskan keterangan/pertanyaannya, jangan mengarang isi foto.")
+            }
             appendLine(if (callerLabel != null) "Pesan terbaru adalah panggilan dari agen $callerLabel yang men-tag kamu di Muse Multi; kerjakan/jawablah sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini." else "Pesan terbaru adalah tugas spesifik dari pengguna yang men-tag kamu di Muse Multi. Kerjakan tugas itu sampai tuntas menggunakan kemampuan dan tools Muse yang tersedia pada akun ini.")
             appendLine("Lakukan tindakan yang diminta sebelum membalas. Jangan berhenti pada rencana, konfirmasi, atau ringkasan cara mengerjakannya.")
             appendLine("Gunakan hanya informasi dan sumber yang jelas diperlukan untuk tugas tersebut. Jika tugas secara spesifik meminta memakai sidechat, memori, workspace, atau file tertentu, gunakan hanya konteks yang relevan dari sumber itu untuk menyelesaikannya. Jangan membuka atau mengungkap materi pribadi lain yang tidak diminta.")
@@ -862,6 +888,28 @@ internal class SpaceWebViewBridge(
               });
             })();
         """.trimIndent()
+
+        private fun buildPastePhotoJs(quotedDataUri: String): String = """
+            (function() {
+              try {
+                var dataUri = $quotedDataUri;
+                fetch(dataUri).then(function(r) { return r.blob(); }).then(function(blob) {
+                  try {
+                    var file = new File([blob], 'foto-grup.jpg', { type: 'image/jpeg' });
+                    var dt = new DataTransfer();
+                    dt.items.add(file);
+                    var target = document.activeElement || document.body;
+                    var ev = new ClipboardEvent('paste', { bubbles: true, cancelable: true });
+                    Object.defineProperty(ev, 'clipboardData', { value: dt });
+                    target.dispatchEvent(ev);
+                  } catch (e) {}
+                }).catch(function() {});
+                return JSON.stringify({ pasting: true });
+              } catch (e) {
+                return JSON.stringify({ pasting: false });
+              }
+            })()
+        """
 
         private fun buildInjectPromptJs(quotedPrompt: String): String = """
             (function() {

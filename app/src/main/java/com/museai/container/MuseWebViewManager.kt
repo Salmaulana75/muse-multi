@@ -1601,6 +1601,27 @@ class MuseWebViewManager {
         }
     }
 
+    /**
+     * Paket smooth: hanya akun yang sedang dibuka atau sedang dispatch
+     * grup yang full awake; profil hangat lain di-pause (timer/layout
+     * berhenti) agar tidak makan GPU/CPU saat scroll chat. Dispatch
+     * berikutnya membangunkan lagi lewat prepare + efek state di
+     * MainActivity. Badge persetujuan/unread profil yang istirahat bisa
+     * terlambat sampai profil itu dibangunkan/dibuka.
+     */
+    fun applyBackgroundRestState(activeAccountId: String?, awakeAccountIds: Set<String>) {
+        cachedWebViews.forEach { (id, webView) ->
+            runCatching {
+                if (id == activeAccountId || id in awakeAccountIds) {
+                    webView.resumeTimers()
+                    webView.onResume()
+                } else {
+                    webView.onPause()
+                }
+            }
+        }
+    }
+
     fun resumeAllWarmWebViews() {
         cachedWebViews.values.forEach { webView ->
             runCatching {
@@ -1630,18 +1651,19 @@ class MuseWebViewManager {
             val currentParent = webView.parent as? ViewGroup
             if (currentParent !== host) {
                 currentParent?.removeView(webView)
+                // Ukuran latar kecil (bukan MATCH_PARENT): compositing GPU
+                // jauh lebih ringan saat scroll; composer muse.ai tetap
+                // terdeteksi di viewport 320x480dp ini.
+                val density = webView.resources.displayMetrics.density
                 host.addView(
                     webView,
                     ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
+                        (320 * density).toInt(),
+                        (480 * density).toInt()
                     )
                 )
             }
             webView.visibility = View.VISIBLE
-            webView.resumeTimers()
-            webView.onResume()
-            nudgeWebViewPaint(webView)
             setAccountBackgroundState(accountId, inBackground = true)
         }
     }

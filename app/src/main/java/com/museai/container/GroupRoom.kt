@@ -75,6 +75,13 @@ internal class GroupRoom(
         private set
 
     private var pollingJob: Job? = null
+    // Polling adaptif: cap waktu aktivitas grup terakhir (kirim pesan,
+    // buka tab, pesan baru masuk, dispatch jalan).
+    @Volatile private var lastGroupActivityAtMs: Long = 0L
+
+    fun markGroupActivity() {
+        lastGroupActivityAtMs = System.currentTimeMillis()
+    }
     private var sweepJob: Job? = null
     // Mesin poling penyapu: kunci "idPesan:idAkun" yang sudah pernah
     // di-dispatch ulang oleh penyapu, agar pesan yang sama tidak pernah
@@ -150,11 +157,16 @@ internal class GroupRoom(
 
     fun startPolling() {
         if (!config.isConfigured) return
+        markGroupActivity()
         if (pollingJob?.isActive == true) return
         pollingJob = scope.launch {
             fetchIncremental(initial = messages.isEmpty())
             while (isActive) {
-                delay(1000L)
+                // Adaptif: 1 detik saat dispatch aktif / grup baru ramai,
+                // 3 detik saat sepi agar HP tidak kerja terus.
+                val busy = activeDispatchAccountIds.isNotEmpty() || isSending ||
+                    System.currentTimeMillis() - lastGroupActivityAtMs < 15_000L
+                delay(if (busy) 1_000L else 3_000L)
                 fetchIncremental(initial = false)
             }
         }
@@ -275,6 +287,7 @@ internal class GroupRoom(
 
     fun refreshNow() {
         if (!config.isConfigured) return
+        markGroupActivity()
         scope.launch {
             lastMessageId = 0L
             fetchIncremental(initial = true)
@@ -298,6 +311,7 @@ internal class GroupRoom(
                 val appended = fetched.filter { it.id !in existingIds }
                 if (appended.isNotEmpty()) {
                     messages = (messages + appended).takeLast(200)
+                    markGroupActivity()
                 }
             }
             lastMessageId = messages.maxOfOrNull { it.id } ?: lastMessageId
@@ -467,12 +481,20 @@ internal class GroupRoom(
         selectedIds = selectedIds - accountId
     }
 
-    fun send(): String? {
+    fun send(photoDataUri: String? = null): String? {
         if (!config.isConfigured) return "Atur URL Cloudflare Space terlebih dahulu."
         if (isSending) return "Sedang mengirim pesan..."
+        markGroupActivity()
 
         val rawInput = draft.trim()
-        if (rawInput.isEmpty()) return "Tulis pesan terlebih dahulu."
+        if (rawInput.isEmpty() && photoDataUri.isNullOrBlank()) {
+            return "Tulis pesan terlebih dahulu."
+        }
+        if (!photoDataUri.isNullOrBlank() &&
+            photoDataUri.length + rawInput.length > 18_500
+        ) {
+            return "Foto terlalu besar untuk ruang grup. Coba foto lain."
+        }
 
         val explicitRecipients = resolvedSelectedMembers()
         val dispatchTargets = if (explicitRecipients.isNotEmpty()) {
@@ -495,10 +517,16 @@ internal class GroupRoom(
                 append(missingPrefix)
                 append(" ")
             }
-            append(rawInput)
+            append(rawInput.ifEmpty { "Foto dari pengguna" })
+            if (!photoDataUri.isNullOrBlank()) {
+                appendLine()
+                appendLine("[Foto grup]")
+                append(photoDataUri)
+            }
         }
         val formattedText = if (replyTarget != null) {
-            val snippet = replyTarget.text.replace('\n', ' ').trim().take(90)
+            val snippet = stripGroupPhotoData(replyTarget.text)
+                .replace('\n', ' ').trim().take(90)
             "↩ ${replyTarget.sender}: \"$snippet\"\n$bodyText"
         } else {
             bodyText

@@ -1,12 +1,17 @@
 package com.museai.container
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.provider.OpenableColumns
+import android.util.Base64
 import org.json.JSONObject
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+import kotlin.math.max
 
 /**
  * Lampiran video/file ruang grup.
@@ -196,4 +201,101 @@ private fun pruneGroupAttachments(context: Context) {
             if (index >= 20 || file.lastModified() < cutoff) file.delete()
         }
     }
+}
+
+/**
+ * Frame video sebagai data URI JPEG kecil. Jalur lampiran video asli ke
+ * composer muse.ai terbukti tidak sampai terlihat agen (2026-12-17:
+ * video 833 KB hanya tiba sebagai penanda nama/ukuran), sedangkan jalur
+ * foto terbukti jalan. Jadi selain mencoba lampiran video asli, aplikasi
+ * mengekstrak beberapa frame di HP dan menempelnya sebagai foto agar
+ * agen benar-benar bisa melihat isi videonya.
+ */
+internal fun extractVideoFrameDataUris(context: Context, ref: GroupAttachmentRef): List<String> {
+    val file = groupAttachmentFile(context, ref)
+    if (!file.isFile || file.length() <= 0L) return emptyList()
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(file.absolutePath)
+        val durationMs = retriever
+            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.toLongOrNull() ?: 0L
+        val positionsUs = if (durationMs > 1_500L) {
+            listOf(0.1, 0.5, 0.9).map { (durationMs * 1_000L * it).toLong() }
+        } else {
+            listOf(0L)
+        }
+        positionsUs.mapNotNull { posUs ->
+            val frame = runCatching {
+                retriever.getFrameAtTime(posUs, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            }.getOrNull() ?: return@mapNotNull null
+            val longest = max(frame.width, frame.height)
+            val scaled = if (longest > 640) {
+                val ratio = 640f / longest
+                Bitmap.createScaledBitmap(
+                    frame,
+                    max(1, (frame.width * ratio).toInt()),
+                    max(1, (frame.height * ratio).toInt()),
+                    true
+                )
+            } else {
+                frame
+            }
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 72, out)
+            "data:image/jpeg;base64," +
+                Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }
+    } catch (_: Exception) {
+        emptyList()
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+/** Keterangan durasi/resolusi video lokal untuk prompt agen, atau null. */
+internal fun videoMetaNote(context: Context, ref: GroupAttachmentRef): String? {
+    val file = groupAttachmentFile(context, ref)
+    if (!file.isFile || file.length() <= 0L) return null
+    val retriever = MediaMetadataRetriever()
+    return try {
+        retriever.setDataSource(file.absolutePath)
+        val durationMs = retriever
+            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+            ?.toLongOrNull() ?: 0L
+        val width = retriever
+            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+            ?.toIntOrNull() ?: 0
+        val height = retriever
+            .extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+            ?.toIntOrNull() ?: 0
+        val seconds = (durationMs + 500L) / 1_000L
+        buildString {
+            append("Video ${ref.name}")
+            if (seconds > 0L) append(", durasi sekitar $seconds detik")
+            if (width > 0 && height > 0) append(", resolusi ${width}x$height")
+            append(".")
+        }
+    } catch (_: Exception) {
+        null
+    } finally {
+        runCatching { retriever.release() }
+    }
+}
+
+/**
+ * Isi file teks kecil (txt/md/csv/json/log/dll) untuk disertakan di
+ * prompt agen, karena lampiran file asli ke composer muse.ai belum
+ * terbukti sampai. Maks 6.000 karakter; null bila bukan teks terbaca.
+ */
+internal fun extractTextFileContent(context: Context, ref: GroupAttachmentRef): String? {
+    val ext = ref.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    val textExts = setOf("txt", "md", "csv", "json", "log", "xml", "html", "htm", "yaml", "yml")
+    if (!ref.mime.startsWith("text/") && ext !in textExts) return null
+    val file = groupAttachmentFile(context, ref)
+    if (!file.isFile || file.length() <= 0L || file.length() > 512L * 1024L) return null
+    return runCatching {
+        val text = file.readText(Charsets.UTF_8).trim()
+        if (text.isBlank() || text.contains('\u0000')) null else text.take(6_000)
+    }.getOrNull()
 }

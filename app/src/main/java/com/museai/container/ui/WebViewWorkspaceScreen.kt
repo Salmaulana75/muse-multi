@@ -23,6 +23,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
+import androidx.compose.material.icons.rounded.Groups
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MarkChatUnread
@@ -62,6 +63,7 @@ fun WebViewWorkspaceScreen(
     renderEpoch: Int,
     webViewFactory: (Context, MuseAccount, (Int) -> Unit) -> WebView,
     onBackToAccounts: () -> Unit,
+    onOpenGroupRoom: () -> Unit = {},
     onSwitchAccount: (MuseAccount) -> Unit,
     onSyncUsage: (WebView) -> Unit,
     onWebAction: (String) -> Unit,
@@ -75,6 +77,7 @@ fun WebViewWorkspaceScreen(
     var moreMenuExpanded by remember(activeAccount.id) { mutableStateOf(false) }
 
     val latestOnBackToAccounts by rememberUpdatedState(onBackToAccounts)
+    val latestOnOpenGroupRoom by rememberUpdatedState(onOpenGroupRoom)
     val latestOnSwitchAccount by rememberUpdatedState(onSwitchAccount)
     val latestOnSyncUsage by rememberUpdatedState(onSyncUsage)
     val latestOnWebAction by rememberUpdatedState(onWebAction)
@@ -264,6 +267,19 @@ fun WebViewWorkspaceScreen(
                 }
             }
 
+            // Jalan pintas ke ruang grup Buruh Harian Lepas
+            IconButton(
+                onClick = { latestOnOpenGroupRoom() },
+                modifier = Modifier.size(40.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Groups,
+                    contentDescription = "Buka grup Buruh Harian Lepas",
+                    tint = MuseColors.Accent,
+                    modifier = Modifier.size(22.dp)
+                )
+            }
+
             // Sync quota button
             IconButton(
                 onClick = { currentWebView?.let { latestOnSyncUsage(it) } },
@@ -314,6 +330,20 @@ fun WebViewWorkspaceScreen(
                     onDismissRequest = { moreMenuExpanded = false },
                     containerColor = MuseColors.SurfaceElevated
                 ) {
+                    DropdownMenuItem(
+                        text = { Text("Grup Buruh Harian Lepas", color = MuseColors.WorkspaceTextPrimary) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Rounded.Groups,
+                                contentDescription = null,
+                                tint = MuseColors.Accent
+                            )
+                        },
+                        onClick = {
+                            moreMenuExpanded = false
+                            latestOnOpenGroupRoom()
+                        }
+                    )
                     DropdownMenuItem(
                         text = { Text("Chats", color = MuseColors.WorkspaceTextPrimary) },
                         leadingIcon = {

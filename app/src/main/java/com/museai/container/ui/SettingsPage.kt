@@ -125,7 +125,7 @@ fun SettingsPage(
                         ) {
                             Image(
                                 painter = painterResource(id = R.drawable.ic_muse_mascots),
-                                contentDescription = "Muse Multi",
+                                contentDescription = "KangMus",
                                 contentScale = ContentScale.Fit,
                                 modifier = Modifier
                                     .width(72.dp)
@@ -136,7 +136,7 @@ fun SettingsPage(
                                 verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
                                 Text(
-                                    text = "Muse Multi v$installedVersion " +
+                                    text = "KangMus v$installedVersion " +
                                         "(build ${BuildConfig.VERSION_CODE})",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                     color = MuseColors.TextPrimary

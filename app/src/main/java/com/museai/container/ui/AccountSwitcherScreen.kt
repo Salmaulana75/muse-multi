@@ -434,7 +434,7 @@ private fun AccountsPage(
 
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "Muse Multi",
+                                text = "KangMus",
                                 style = MaterialTheme.typography.headlineSmall.copy(fontSize = 21.sp),
                                 color = MuseColors.HeaderText,
                                 maxLines = 1,

@@ -458,6 +458,10 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         onBackToAccounts = { returnToHome() },
+                        onOpenGroupRoom = {
+                            selectedHomeTab = HomeTab.GROUP_ROOM
+                            returnToHome()
+                        },
                         onSwitchAccount = { nextAccount -> openAccount(nextAccount) },
                         onSyncUsage = { webView ->
                             webViewManager.scanUsageNow(webView)
@@ -936,7 +940,7 @@ class MainActivity : ComponentActivity() {
                     if (manual) {
                         Toast.makeText(
                             this@MainActivity,
-                            "Muse Multi sudah versi terbaru (v${result.currentVersion})",
+                            "KangMus sudah versi terbaru (v${result.currentVersion})",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
